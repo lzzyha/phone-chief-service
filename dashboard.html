@@ -66,9 +66,10 @@
   .orderrow { display: grid; grid-template-columns: 1fr 160px auto; gap: 12px; }
   textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border);
              border-radius: 6px; font-size: 13px; resize: vertical; min-height: 42px; }
-  /* 弹窗 */
+  /* 弹窗（[hidden] 必须压过 display:flex，否则加载即显示盖屏） */
   .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45);
                 display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal-mask[hidden] { display: none !important; }
   .modal { background: var(--card); border-radius: 10px; width: min(760px, 92vw);
            max-height: 84vh; display: flex; flex-direction: column;
            box-shadow: 0 12px 40px rgba(15,23,42,.25); }
@@ -239,6 +240,9 @@ $("cfgBtn").addEventListener("click", function () {
   refreshKeys();
 });
 $("cfgClose").addEventListener("click", function () { $("cfgModal").hidden = true; });
+$("cfgModal").addEventListener("click", function (e) {
+  if (e.target === this) this.hidden = true;
+});
 
 /* ---------- 配置区 ---------- */
 function loadConfig() {
@@ -430,6 +434,9 @@ function openTaskModal(customer) {
   $("taskModal").hidden = false;
 }
 $("taskClose").addEventListener("click", function () { $("taskModal").hidden = true; });
+$("taskModal").addEventListener("click", function (e) {
+  if (e.target === this) this.hidden = true;
+});
 $("taskClear").addEventListener("click", function () {
   if (!confirm("确认清空全部任务与操作记录？此操作不可恢复。")) return;
   fetch("/v1/tasks/clear", { method: "POST" })
