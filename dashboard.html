@@ -108,8 +108,21 @@
     </div>
     <div style="margin-top:12px">
       <button id="saveCfg">保存配置</button>
+      <button id="saveAsKey" class="ghost" style="margin-left:8px">另存为新Key</button>
       <span id="keyMask" class="hint"></span>
     </div>
+  </div>
+
+  <!-- 2b. 已保存的 API Key -->
+  <div class="card" id="keysCard">
+    <h2>已保存的 API Key</h2>
+    <table>
+      <thead>
+        <tr><th>备注名</th><th>Key（打码）</th><th>Base URL / Model</th>
+            <th>创建时间</th><th>操作</th></tr>
+      </thead>
+      <tbody id="keyRows"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
+    </table>
   </div>
 
   <!-- 3. 实时任务区 -->
@@ -210,11 +223,106 @@ $("saveCfg").addEventListener("click", function () {
     body: JSON.stringify(body)
   }).then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
     .then(function (pair) {
-      if (pair[0]) { toast("配置已保存（热生效）", true); loadConfig(); }
+      if (pair[0]) { toast("配置已保存（热生效）", true); loadConfig(); refreshKeys(); }
       else { toast("保存失败: " + (pair[1].error || "未知错误"), false); }
     })
     .catch(function () { toast("保存请求失败", false); });
 });
+
+/* ---------- 另存为新 Key ---------- */
+$("saveAsKey").addEventListener("click", function () {
+  var label = prompt("给这个 Key 起个备注名：", "Key_" + new Date().toISOString().slice(0, 10));
+  if (label === null) return;
+  var body = {
+    label: label.trim(),
+    api_key: $("cfgKey").value.trim(),
+    base_url: $("cfgBase").value.trim(),
+    model: $("cfgModel").value.trim()
+  };
+  fetch("/v1/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }).then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+    .then(function (pair) {
+      if (pair[0]) { toast("已另存为新 Key: " + (pair[1].label || ""), true); refreshKeys(); }
+      else { toast("保存失败: " + (pair[1].error || "未知错误"), false); }
+    })
+    .catch(function () { toast("请求失败", false); });
+});
+
+/* ---------- 已保存 Key 列表 ---------- */
+function refreshKeys() {
+  fetch("/v1/config").then(function (r) { return r.json(); }).then(function (d) {
+    renderKeys(d.saved_keys || []);
+  }).catch(function () {});
+}
+function renderKeys(keys) {
+  var tb = $("keyRows");
+  if (!keys.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="empty">暂无已保存的 Key</td></tr>';
+    return;
+  }
+  var html = "";
+  keys.forEach(function (k) {
+    var active = k.is_active;
+    html += "<tr>" +
+      '<td>' + esc(k.label) + "</td>" +
+      '<td class="mono">' + esc(k.api_key_masked || "—") + "</td>" +
+      '<td class="mono">' + esc((k.base_url || "") + " / " + (k.model || "")) + "</td>" +
+      '<td class="mono">' + esc(k.created_at || "—") + "</td>" +
+      '<td>' +
+        (active
+          ? '<button class="ghost" disabled style="opacity:.5">当前使用</button>'
+          : '<button class="ghost" data-activate="' + esc(k.id) + '">激活</button>') +
+        ' <button class="ghost" data-edit="' + esc(k.id) + '">编辑</button>' +
+        ' <button class="ghost" style="color:var(--red);border-color:var(--red)" data-delete="' + esc(k.id) + '">删除</button>' +
+      "</td></tr>";
+  });
+  tb.innerHTML = html;
+  tb.querySelectorAll("[data-activate]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = this.getAttribute("data-activate");
+      fetch("/v1/keys/" + id + "/activate", { method: "POST" })
+        .then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+        .then(function (pair) {
+          if (pair[0]) { toast("已激活", true); loadConfig(); refreshKeys(); }
+          else { toast("激活失败: " + (pair[1].error || ""), false); }
+        })
+        .catch(function () { toast("请求失败", false); });
+    });
+  });
+  tb.querySelectorAll("[data-edit]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = this.getAttribute("data-edit");
+      fetch("/v1/keys/" + id).then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.error) { toast("读取失败", false); return; }
+          $("cfgKey").value = d.api_key || "";
+          $("cfgBase").value = d.base_url || "";
+          $("cfgModel").value = d.model || "";
+          $("cfgKey").type = "text";
+          $("keyToggle").textContent = "隐藏";
+          toast("已载入编辑，保存配置即生效", true);
+          document.querySelector(".card").scrollIntoView({ behavior: "smooth" });
+        })
+        .catch(function () { toast("请求失败", false); });
+    });
+  });
+  tb.querySelectorAll("[data-delete]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = this.getAttribute("data-delete");
+      if (!confirm("确认删除此 Key？")) return;
+      fetch("/v1/keys/" + id + "/delete", { method: "POST" })
+        .then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+        .then(function (pair) {
+          if (pair[0]) { toast("已删除", true); refreshKeys(); }
+          else { toast("删除失败: " + (pair[1].error || ""), false); }
+        })
+        .catch(function () { toast("请求失败", false); });
+    });
+  });
+}
 
 /* ---------- 任务区 ---------- */
 function summarizeResult(result, limit) {
@@ -329,7 +437,7 @@ window.addEventListener("beforeunload", function () {
   timers.forEach(clearInterval);
 });
 
-refreshHealth(); loadConfig(); refreshTasks(); refreshLogs();
+refreshHealth(); loadConfig(); refreshKeys(); refreshTasks(); refreshLogs();
 </script>
 </body>
 </html>

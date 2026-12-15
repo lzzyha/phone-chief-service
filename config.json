@@ -7,5 +7,15 @@
   "port": 8765,
   "screenshot_dir": "D:/03_Test03_db/android_scrcpy/103/screenshots",
   "attendpeer_package": "cn.workbuddy.attendpeer",
-  "min_alarm_count": 8
+  "min_alarm_count": 8,
+  "api_keys": [
+    {
+      "id": "e87d0083",
+      "label": "初始Key",
+      "api_key": "sk-pjg8HrtkX0uVIhAsW9De6EUKEJtSxsbuWgTiXNq9gydZ1t422H8i",
+      "base_url": "https://api-maas.teleai.com.cn/v1",
+      "model": "Xing4.1-Preview",
+      "created_at": "2026-12-15T13:45:34"
+    }
+  ]
 }

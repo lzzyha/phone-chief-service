@@ -57,11 +57,33 @@ def load_config():
             print("[config] load failed, use defaults: %s" % e)
     else:
         save_config(cfg)
+    if migrate_api_keys(cfg):
+        try:
+            save_config(cfg)
+        except Exception as e:
+            print("[config] migrate save failed: %s" % e)
     return cfg
 
 def save_config(cfg):
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+def migrate_api_keys(cfg):
+    """迁移：若无 api_keys 且扁平 api_key 非空 → 种子一条。返回 True 表示有变更需保存。"""
+    if "api_keys" in cfg:
+        return False
+    api_key = (cfg.get("api_key") or "").strip()
+    cfg["api_keys"] = []
+    if api_key:
+        cfg["api_keys"] = [{
+            "id": uuid.uuid4().hex[:8],
+            "label": "初始Key",
+            "api_key": cfg["api_key"],
+            "base_url": cfg.get("base_url", ""),
+            "model": cfg.get("model", ""),
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }]
+    return True
 
 def mask_api_key(key):
     """api_key 打码：只显示前6位 + ***。"""
@@ -249,8 +271,35 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/v1/config":
             cfg = load_config()
-            cfg["api_key"] = mask_api_key(cfg.get("api_key", ""))
+            raw_key = cfg.get("api_key", "")
+            cfg["api_key"] = mask_api_key(raw_key)
+            saved_keys = []
+            for k in cfg.get("api_keys", []):
+                is_active = (
+                    (k.get("api_key") or "") == raw_key
+                    and (k.get("base_url") or "") == (cfg.get("base_url") or "")
+                    and (k.get("model") or "") == (cfg.get("model") or "")
+                )
+                saved_keys.append({
+                    "id": k.get("id", ""),
+                    "label": k.get("label", ""),
+                    "api_key_masked": mask_api_key(k.get("api_key", "")),
+                    "base_url": k.get("base_url", ""),
+                    "model": k.get("model", ""),
+                    "created_at": k.get("created_at", ""),
+                    "is_active": is_active,
+                })
+            cfg["saved_keys"] = saved_keys
             self._send(200, cfg)
+            return
+        if path.startswith("/v1/keys/"):
+            key_id = path[len("/v1/keys/"):].strip("/")
+            cfg = load_config()
+            for k in cfg.get("api_keys", []):
+                if k.get("id") == key_id:
+                    self._send(200, k)
+                    return
+            self._send(404, {"error": "key not found", "id": key_id})
             return
         if path == "/v1/logs":
             n = query.get("lines", ["200"])[0]
@@ -325,6 +374,94 @@ class Handler(BaseHTTPRequestHandler):
                 return
             cfg["api_key"] = mask_api_key(cfg.get("api_key", ""))
             self._send(200, cfg)
+            return
+        # ---- 多 Key 管理 ----
+        if path == "/v1/keys":
+            try:
+                body = self._body()
+            except Exception as e:
+                self._send(400, {"error": "bad json: %s" % e})
+                return
+            if not isinstance(body, dict):
+                self._send(400, {"error": "body must be a JSON object"})
+                return
+            cfg = load_config()
+            entry = {
+                "id": uuid.uuid4().hex[:8],
+                "label": (body.get("label") or "").strip() or ("Key_" + time.strftime("%Y%m%d")),
+                "api_key": (body.get("api_key") or "").strip(),
+                "base_url": (body.get("base_url") or "").strip(),
+                "model": (body.get("model") or "").strip(),
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            cfg.setdefault("api_keys", []).append(entry)
+            try:
+                save_config(cfg)
+            except Exception as e:
+                self._send(500, {"error": "save failed: %s" % e})
+                return
+            self._send(200, entry)
+            return
+        if path.startswith("/v1/keys/") and path.endswith("/activate"):
+            key_id = path[len("/v1/keys/"):-len("/activate")]
+            cfg = load_config()
+            for k in cfg.get("api_keys", []):
+                if k.get("id") == key_id:
+                    cfg["api_key"] = k.get("api_key", "")
+                    cfg["base_url"] = k.get("base_url", "")
+                    cfg["model"] = k.get("model", "")
+                    try:
+                        save_config(cfg)
+                    except Exception as e:
+                        self._send(500, {"error": "save failed: %s" % e})
+                        return
+                    self._send(200, {"ok": True, "activated": key_id})
+                    return
+            self._send(404, {"error": "key not found", "id": key_id})
+            return
+        if path.startswith("/v1/keys/") and path.endswith("/update"):
+            key_id = path[len("/v1/keys/"):-len("/update")]
+            try:
+                body = self._body()
+            except Exception as e:
+                self._send(400, {"error": "bad json: %s" % e})
+                return
+            if not isinstance(body, dict):
+                self._send(400, {"error": "body must be a JSON object"})
+                return
+            cfg = load_config()
+            for k in cfg.get("api_keys", []):
+                if k.get("id") == key_id:
+                    if "label" in body and body["label"] is not None:
+                        k["label"] = str(body["label"]).strip()
+                    if "api_key" in body and body["api_key"]:
+                        k["api_key"] = str(body["api_key"]).strip()
+                    if "base_url" in body and body["base_url"] is not None:
+                        k["base_url"] = str(body["base_url"]).strip()
+                    if "model" in body and body["model"] is not None:
+                        k["model"] = str(body["model"]).strip()
+                    try:
+                        save_config(cfg)
+                    except Exception as e:
+                        self._send(500, {"error": "save failed: %s" % e})
+                        return
+                    self._send(200, k)
+                    return
+            self._send(404, {"error": "key not found", "id": key_id})
+            return
+        if path.startswith("/v1/keys/") and path.endswith("/delete"):
+            key_id = path[len("/v1/keys/"):-len("/delete")]
+            cfg = load_config()
+            if not any(k.get("id") == key_id for k in cfg.get("api_keys", [])):
+                self._send(404, {"error": "key not found", "id": key_id})
+                return
+            cfg["api_keys"] = [k for k in cfg.get("api_keys", []) if k.get("id") != key_id]
+            try:
+                save_config(cfg)
+            except Exception as e:
+                self._send(500, {"error": "save failed: %s" % e})
+                return
+            self._send(200, {"ok": True, "deleted": key_id})
             return
         if path != "/v1/tasks":
             self._send(404, {"error": "not found", "path": path})
