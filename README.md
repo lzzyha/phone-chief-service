@@ -31,8 +31,11 @@ Base URL：`http://127.0.0.1:8765`
 curl -s -X POST http://127.0.0.1:8765/v1/tasks ^
   -H "Content-Type: application/json" ^
   -d "{\"command\":\"截一张当前屏幕的图\",\"customer\":\"tester\"}"
-# -> {"task_id":"a1b2c3d4e5f6","status":"queued"}
+# -> {"task_id":"a1b2c3d4e5f6","status":"queued","priority":"quick"}
 ```
+
+`priority`（可选，默认 `quick`）：`quick`=短任务（截图/体检/查询，秒级）；`long`=长任务（拟人化浏览类）。
+长任务执行时在 op 边界让位给排队的 quick 任务（60s 防抖），quick 任务不互相交叉。
 
 ### 轮询 / Poll task
 
