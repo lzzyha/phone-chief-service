@@ -263,14 +263,24 @@ def checkup(cfg):
 # ---------------------------------------------------------------- 截图（base64 中转）
 
 def screenshot(cfg, task_id):
-    """截屏：adb exec-out screencap -> base64 中转 -> 落盘 PNG。
+    """截屏：先唤醒休眠屏幕（否则截到黑图）-> exec-out screencap -> 落盘 PNG。
 
-    重试：_run 内置瞬态重试（rc=5/超时退避再试，最多 4 次）。
+    重试：_run 内置瞬态重试（rc=5/超时退避再试，最多 retries 次）。
     不再 kill-server：daemon 为共享资源，杀掉会连累其它 adb 客户端。
     """
     out_dir = cfg.get("screenshot_dir", "D:/03_Test03_db/android_scrcpy/103/screenshots")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "%s.png" % task_id)
+
+    # 唤醒休眠屏幕：休眠时 screencap 出来是黑图，先发 WAKEUP 键再截
+    try:
+        wake = _shell(cfg, "dumpsys power | grep mWakefulness=")
+        if "Asleep" in wake:
+            _run(cfg, ["shell", "input keyevent KEYCODE_WAKEUP"], timeout=15)
+            time.sleep(1.2)  # 等屏幕点亮渲染
+    except AdbError:
+        pass  # 唤醒失败不阻断截图（锁屏/密码锁时仍能截到锁屏画面）
+
     args = ["exec-out", "screencap", "-p"]
     raw = _run(cfg, args, timeout=60, binary=True, retries=6)
     # 二进制一律 base64 中转防损坏
