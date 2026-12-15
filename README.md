@@ -76,13 +76,35 @@ curl -s "http://127.0.0.1:8765/v1/logs?lines=200"   # service.log 最后 N 行�
 
 ## 部署 / Deployment
 
-```bash
-# 前台运行（调试）
-python server.py
+### 系统级常驻（推荐，开机自启，与 WorkBuddy 等宿主无关）
 
-# 后台运行
+用 Windows 任务计划程序注册登录自启任务（用户级，无需管理员）：
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "C:\Users\<user>\AppData\Local\Programs\Python\Python312\pythonw.exe" `
+  -Argument "D:\03_Test03_db\android_scrcpy\103\chief\service\server.py" `
+  -WorkingDirectory "D:\03_Test03_db\android_scrcpy\103\chief\service"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User <user>
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "PhoneChiefService" -Action $action -Trigger $trigger `
+  -Settings $settings -Description "103 手机主理人服务（HTTP 8765）" -Force
+```
+
+- `pythonw.exe` 无窗口静默运行；`-AtLogOn` 登录即启动；`-ExecutionTimeLimit Zero` 无超时；`-RestartCount 3` 崩溃 1 分钟内自动拉起
+- 管理：`Get-ScheduledTask -TaskName PhoneChiefService`（状态）、`Start-ScheduledTask`（手动启动）、`Stop-ScheduledTask`（停止）、`Unregister-ScheduledTask -TaskName PhoneChiefService`（卸载）
+- **已在本机注册并验证**（State: Running，health 200）
+
+### 前台运行（调试）
+
+```bash
+python server.py
+```
+
+### 后台运行
+
+```bash
 start.bat          # 后台启动 + 打印 health
-# 或手动： start /min python server.py > service.log 2>&1
 ```
 
 服务落盘 `tasks.jsonl`（队列快照）与 `results.jsonl`（追加回执），重启自动恢复未跑完任务，不丢任务。
