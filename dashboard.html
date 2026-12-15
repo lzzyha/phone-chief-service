@@ -190,6 +190,7 @@
       <input id="customerInput" type="text" placeholder="下单方" value="dashboard">
       <button id="orderBtn">下单</button>
     </div>
+    <div id="orderFeedback" class="hint" style="margin-top:10px;min-height:18px"></div>
   </div>
 
 </div>
@@ -487,27 +488,63 @@ function refreshLogs() {
     .catch(function () {});
 }
 
-/* ---------- 快捷下单 ---------- */
-$("orderBtn").addEventListener("click", function () {
+/* ---------- 快捷下单（下方常驻反馈行，实时跟踪任务状态） ---------- */
+var orderPollTimer = null;
+function stopOrderPoll() {
+  if (orderPollTimer) { clearTimeout(orderPollTimer); orderPollTimer = null; }
+}
+function renderOrderFeedback(t) {
+  var st = t.status || "queued";
+  var color = st === "done" ? "var(--green)" : st === "failed" ? "var(--red)" : "var(--blue)";
+  var mark = st === "done" ? " ✓ 完成" : st === "failed" ? " ✗ 失败" : "";
+  $("orderFeedback").innerHTML =
+    '已下单 <span class="mono">' + esc(t.task_id) + "</span> · " +
+    '<span class="badge ' + st + '">' + esc(st) + "</span>" +
+    (t.error ? ' · <span style="color:var(--red)">' + esc(t.error) + "</span>" : "") +
+    mark;
+}
+function pollOrder(tid) {
+  fetch("/v1/tasks/" + tid).then(function (r) { return r.json(); })
+    .then(function (t) {
+      renderOrderFeedback(t);
+      refreshTasks();
+      if (t.status === "done" || t.status === "failed") { stopOrderPoll(); return; }
+      orderPollTimer = setTimeout(function () { pollOrder(tid); }, 3000);
+    })
+    .catch(function () {
+      orderPollTimer = setTimeout(function () { pollOrder(tid); }, 5000);
+    });
+}
+function submitOrder() {
   var cmd = $("cmdInput").value.trim();
   var customer = $("customerInput").value.trim() || "anonymous";
   if (!cmd) { toast("请输入任务内容", false); return; }
+  $("orderBtn").disabled = true;
   fetch("/v1/tasks", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ command: cmd, customer: customer })
   }).then(function (r) { return r.json(); })
     .then(function (d) {
+      $("orderBtn").disabled = false;
       if (d.task_id) {
-        toast("已下单: " + d.task_id, true);
         $("cmdInput").value = "";
-        refreshTasks();
+        stopOrderPoll();
+        renderOrderFeedback({ task_id: d.task_id, status: "queued", customer: customer });
+        pollOrder(d.task_id);
         $("tasksCard").scrollIntoView({ behavior: "smooth" });
       } else {
-        toast("下单失败: " + (d.error || "未知错误"), false);
+        $("orderFeedback").textContent = "下单失败: " + (d.error || "未知错误");
       }
     })
-    .catch(function () { toast("下单请求失败", false); });
+    .catch(function () {
+      $("orderBtn").disabled = false;
+      $("orderFeedback").textContent = "下单请求失败，请检查服务是否在运行";
+    });
+}
+$("orderBtn").addEventListener("click", submitOrder);
+$("cmdInput").addEventListener("keydown", function (e) {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitOrder(); }
 });
 
 /* ---------- 轮询 ---------- */
