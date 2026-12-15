@@ -20,3 +20,4 @@ service.log
 tasks.jsonl
 results.jsonl
 probe_out.txt
+scrcpy.pid

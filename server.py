@@ -370,6 +370,49 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    # scrcpy 开关：电源键切换实时镜像窗口（进程状态落盘 scrcpy.pid）
+    SCRCPY = r"D:/03_Test03_db/android_scrcpy/scrcpy-win64-v5.0.1/scrcpy.exe"
+    SCRCPY_PID = os.path.join(BASE_DIR, "scrcpy.pid")
+
+    def _scrcpy_running(self):
+        try:
+            with open(self.SCRCPY_PID, "r") as f:
+                pid = int(f.read().strip())
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            if k32.OpenProcess(0x1000, False, pid) != 0:
+                k32.CloseHandle(k32.OpenProcess(0x1000, False, pid))
+                return pid
+        except Exception:
+            pass
+        return None
+
+    def _toggle_scrcpy(self):
+        pid = self._scrcpy_running()
+        if pid:
+            try:
+                import subprocess
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                              capture_output=True, timeout=10)
+                _log("[chief] scrcpy stopped (pid %s)" % pid)
+                self._send(200, {"running": False, "pid": pid})
+                return
+            except Exception as e:
+                _log("[chief] scrcpy stop failed: %r" % e)
+        try:
+            import subprocess
+            proc = subprocess.Popen(
+                [self.SCRCPY, "-s", self.server.cfg.get("serial", ""),
+                 "--stay-awake", "--window-title", "103 Phone scrcpy"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(self.SCRCPY_PID, "w") as f:
+                f.write(str(proc.pid))
+            _log("[chief] scrcpy started (pid %s)" % proc.pid)
+            self._send(200, {"running": True, "pid": proc.pid})
+        except Exception as e:
+            _log("[chief] scrcpy start failed: %r" % e)
+            self._send(500, {"error": "scrcpy start failed: %r" % e})
+
     def do_GET(self):
         path = urlparse(self.path).path
         query = parse_qs(urlparse(self.path).query)
@@ -618,6 +661,9 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             _log("[chief] task history cleared via dashboard")
             self._send(200, {"ok": True, "cleared": True})
+            return
+        if path == "/v1/scrcpy/toggle":
+            self._toggle_scrcpy()
             return
         if path != "/v1/tasks":
             self._send(404, {"error": "not found", "path": path})
