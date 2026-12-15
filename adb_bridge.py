@@ -43,6 +43,7 @@ def main():
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=req.get("timeout", 30),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         rc = proc.returncode
         out = base64.b64encode(proc.stdout).decode("ascii") if req.get("binary") \

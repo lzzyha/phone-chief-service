@@ -393,7 +393,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 import subprocess
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"],
-                              capture_output=True, timeout=10)
+                              capture_output=True, timeout=10,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 _log("[chief] scrcpy stopped (pid %s)" % pid)
                 self._send(200, {"running": False, "pid": pid})
                 return
