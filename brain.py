@@ -80,7 +80,12 @@ def parse(command, cfg):
         with _clean_proxy_opener().open(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception as e:
-        raise BrainError("AI unreachable: %s" % e)
+        # AI 瞬时抽风：重试一次再放弃
+        try:
+            with _clean_proxy_opener().open(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as e2:
+            raise BrainError("AI unreachable: %s / %s" % (e, e2))
     try:
         content = data["choices"][0]["message"]["content"]
         plan = json.loads(_extract_json(content))

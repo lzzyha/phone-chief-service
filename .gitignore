@@ -10,3 +10,13 @@ __pycache__/
 
 # OS
 Thumbs.db
+
+# 运行时产物
+config.json
+*.log
+adb_calls.log
+bridge_debug.log
+service.log
+tasks.jsonl
+results.jsonl
+probe_out.txt

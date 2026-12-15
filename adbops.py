@@ -12,10 +12,21 @@
 
 import base64
 import hashlib
+import json
 import os
 import re
 import subprocess
+import sys
+import threading
 import time
+
+BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "adb_bridge.py")
+
+# 服务进程老化后 spawn 子进程会成片死亡（实测：启动后数分钟内 spawn
+# 由正常退化为全灭，前台短命进程不受影响）。连续失败超阈值 -> 自退，
+# 由启动器（startup_launcher.vbs 循环）拉起全新进程自愈。
+_spawn_fail_streak = 0
+SPAWN_FAIL_EXIT_THRESHOLD = 10
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -36,25 +47,86 @@ def _adb_cmd(cfg, args):
         cmd += ["-s", serial]
     return cmd + args
 
-def _run(cfg, args, timeout=30, binary=False):
-    """执行 adb 子进程。binary=True 时返回原始 bytes（走 base64 中转）。"""
+def _adb_log(args, rc, err, elapsed):
+    """逐调用诊断日志：定位 adb 在服务进程内的失败模式。"""
     try:
-        proc = subprocess.run(
-            _adb_cmd(cfg, args),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-        )
-    except FileNotFoundError:
-        raise AdbError("adb not found: %s" % cfg["adb_path"])
-    except subprocess.TimeoutExpired:
-        raise AdbError("adb timeout: %s" % " ".join(args))
-    if proc.returncode != 0:
-        raise AdbError(
-            "adb rc=%d: %s" % (proc.returncode,
-                              proc.stderr.decode("utf-8", "replace").strip()[:300])
-        )
-    return proc.stdout if binary else proc.stdout.decode("utf-8", "replace")
+        with open(r"D:/03_Test03_db/android_scrcpy/103/chief/service/adb_calls.log", "a",
+                  encoding="utf-8") as f:
+            f.write("[adb] %-42s rc=%d %.2fs err=%r\n"
+                    % (" ".join(args), rc, elapsed, err[:200]))
+    except Exception:
+        pass
+
+def _note_spawn_result(ok):
+    """spawn 成败计数：连续失败达阈值 -> 自退，由启动器拉起新进程自愈。"""
+    global _spawn_fail_streak
+    if ok:
+        _spawn_fail_streak = 0
+        return
+    _spawn_fail_streak += 1
+    if _spawn_fail_streak >= SPAWN_FAIL_EXIT_THRESHOLD:
+        try:
+            with open(r"D:/03_Test03_db/android_scrcpy/103/chief/service/service.log",
+                      "a", encoding="utf-8") as f:
+                f.write("[chief] spawn degraded (%d consecutive failures) -> self-restart\n"
+                        % _spawn_fail_streak)
+        except Exception:
+            pass
+        os._exit(42)
+
+def _run(cfg, args, timeout=30, binary=False, retries=3):
+    """执行 adb 调用（经 adb_bridge 短命桥进程）。
+
+    背景：服务进程 spawn 子进程（adb.exe 或桥）呈间歇性秒死（子进程 0.01s
+    退出、无任何输出，与 adb rc=5 同签名；同参数短命进程内 spawn 均正常）。
+    桥接 + 密重试：服务 spawn pythonw adb_bridge.py（单次调用即退），
+    由桥 spawn adb.exe；失败退避 0.5/1/2/3s 再试，最多 retries 次。
+    """
+    payload = json.dumps({
+        "adb": cfg["adb_path"],
+        "serial": cfg.get("serial", ""),
+        "args": args,
+        "timeout": timeout,
+        "binary": binary,
+    }).encode("utf-8")
+    last_err = ""
+    global _spawn_fail_streak
+    for attempt in range(retries + 1):
+        t0 = time.time()
+        try:
+            proc = subprocess.run(
+                [sys.executable, BRIDGE],
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout + 45,
+            )
+        except subprocess.TimeoutExpired:
+            last_err = "adb bridge timeout: %s" % " ".join(args)
+            _note_spawn_result(False)
+        except OSError as e:
+            last_err = "adb bridge spawn failed: %r" % e
+            _note_spawn_result(False)
+        else:
+            try:
+                resp = json.loads(proc.stdout.decode("utf-8", "replace"))
+            except Exception as e:
+                resp = {"rc": -4,
+                        "err": "bridge bad response: %r | bridge stderr: %s" % (
+                            e,
+                            proc.stderr.decode("utf-8", "replace").strip()[:300])}
+            err = (resp.get("err") or "").strip()
+            if resp.get("rc") != 0:
+                _adb_log(args, resp.get("rc"), err, time.time() - t0)
+                _note_spawn_result(False)
+            if resp.get("rc") == 0:
+                _note_spawn_result(True)
+                out = base64.b64decode(resp.get("out_b64") or "")
+                return out if binary else out.decode("utf-8", "replace")
+            last_err = "adb rc=%s: %s" % (resp.get("rc"), err[:300])
+        if attempt < retries:
+            time.sleep((0.5, 1.0, 2.0, 3.0, 5.0, 8.0)[min(attempt, 5)])
+    raise AdbError(last_err)
 
 def _shell(cfg, cmd, timeout=30):
     """adb shell <cmd>，返回文本。"""
@@ -191,11 +263,16 @@ def checkup(cfg):
 # ---------------------------------------------------------------- 截图（base64 中转）
 
 def screenshot(cfg, task_id):
-    """截屏：adb exec-out screencap -> base64 中转 -> 落盘 PNG。"""
+    """截屏：adb exec-out screencap -> base64 中转 -> 落盘 PNG。
+
+    重试：_run 内置瞬态重试（rc=5/超时退避再试，最多 4 次）。
+    不再 kill-server：daemon 为共享资源，杀掉会连累其它 adb 客户端。
+    """
     out_dir = cfg.get("screenshot_dir", "D:/03_Test03_db/android_scrcpy/103/screenshots")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "%s.png" % task_id)
-    raw = _run(cfg, ["exec-out", "screencap", "-p"], timeout=60, binary=True)
+    args = ["exec-out", "screencap", "-p"]
+    raw = _run(cfg, args, timeout=60, binary=True, retries=6)
     # 二进制一律 base64 中转防损坏
     b64 = base64.b64encode(raw).decode("ascii")
     data = base64.b64decode(b64)
@@ -302,6 +379,44 @@ def execute_op(cfg, op, task_id):
         if not focus:
             raise CircuitBreak("mCurrentFocus lost (get_foreground)")
         return {"mCurrentFocus": focus}
+    if op_type == "spawn_probe":
+        # 诊断：worker 线程 spawn 能力（原始子进程 vs 桥，各 5 次）
+        import subprocess as _sp
+        raw_ok = 0
+        for i in range(5):
+            try:
+                r = _sp.run([sys.executable, "-c", "print(42)"],
+                            stdout=_sp.PIPE, stderr=_sp.PIPE, timeout=15)
+                if r.returncode == 0 and b"42" in r.stdout:
+                    raw_ok += 1
+            except Exception:
+                pass
+            time.sleep(0.5)
+        br_ok = 0
+        for i in range(5):
+            try:
+                _run(cfg, ["get-state"], timeout=15, retries=0)
+                br_ok += 1
+            except AdbError:
+                pass
+            time.sleep(1.0)
+        # 对照：全新临时线程内 spawn
+        fresh = {"ok": 0}
+        def _fresh_spawn():
+            import subprocess as _sp2
+            for i in range(3):
+                try:
+                    r = _sp2.run([sys.executable, "-c", "print(7)"],
+                                 stdout=_sp2.PIPE, stderr=_sp2.PIPE, timeout=15)
+                    if r.returncode == 0 and b"7" in r.stdout:
+                        fresh["ok"] += 1
+                except Exception:
+                    pass
+        ft = threading.Thread(target=_fresh_spawn)
+        ft.start()
+        ft.join()
+        return {"raw_spawn_ok": raw_ok, "bridge_ok": br_ok,
+                "fresh_thread_ok": fresh["ok"], "of": 5}
     if op_type == "run_adb":
         r = run_adb(cfg, op.get("command", ""))
         focus = check_circuit(cfg, "after run_adb")

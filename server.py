@@ -20,6 +20,13 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+class ChiefServer(ThreadingHTTPServer):
+    """allow_reuse_address=False：Windows 上 SO_REUSEADDR 允许多进程绑定同一端口，
+    会导致重启时旧实例未死透、新实例静默并存、请求随机分发到旧实例（曾致
+    adb 调用随机失败）。禁止复用，第二实例 bind 立即报错退出。"""
+    allow_reuse_address = False
+    daemon_threads = True
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adbops
 import brain
@@ -111,6 +118,15 @@ def _append(path, obj):
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
+def _log(msg):
+    """worker 任务日志：追加写 service.log。worker 单线程串行，直接写即可。"""
+    try:
+        with open(os.path.join(BASE_DIR, "service.log"), "a",
+                  encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except Exception:
+        pass
+
 def _load_jsonl(path, sink):
     if not os.path.exists(path):
         return
@@ -190,6 +206,8 @@ def run_task(cfg, tid):
     with LOCK:
         task = TASKS.get(tid)
     command = task["command"] if task else ""
+    customer = (task.get("customer") or "anonymous") if task else "anonymous"
+    _log("[task] %s START customer=%s command=%s" % (tid, customer, command))
     try:
         # AI 解析（api_key 为空时兜底直执行 screenshot）
         try:
@@ -202,21 +220,35 @@ def run_task(cfg, tid):
             source = "fallback"
         steps = []
         for op in plan["ops"]:
+            _log("[task] %s op=%s" % (tid, (op or {}).get("type")))
             try:
                 r = adbops.execute_op(cfg, op, tid)
             except adbops.CircuitBreak as e:
-                write_result(tid, "failed", steps, "circuit break: %s" % e)
+                err = "circuit break: %s" % e
+                write_result(tid, "failed", steps, err)
+                _log("[task] %s FAILED %s" % (tid, err[:200]))
                 return
             except adbops.RefuseOp as e:
-                write_result(tid, "failed", steps, "refused: %s" % e)
+                err = "refused: %s" % e
+                write_result(tid, "failed", steps, err)
+                _log("[task] %s FAILED %s" % (tid, err[:200]))
                 return
             except adbops.AdbError as e:
-                write_result(tid, "failed", steps, "adb error: %s" % e)
+                err = "adb error: %s" % e
+                write_result(tid, "failed", steps, err)
+                _log("[task] %s FAILED %s" % (tid, err[:200]))
                 return
             steps.append({"op": op.get("type"), "result": r})
         write_result(tid, "done", steps, None)
+        try:
+            summary = json.dumps(steps, ensure_ascii=False)
+        except Exception:
+            summary = str(steps)
+        _log("[task] %s DONE %s" % (tid, summary[:120]))
     except Exception as e:
-        write_result(tid, "failed", None, "internal error: %s" % e)
+        err = "internal error: %s" % e
+        write_result(tid, "failed", None, err)
+        _log("[task] %s FAILED %s" % (tid, err[:200]))
 
 def brain_fallback(command):
     """api_key 为空时的兜底：只识别最简单的截图意图，不依赖 AI。"""
@@ -227,7 +259,52 @@ def brain_fallback(command):
         return {"ops": [{"type": "get_foreground"}]}
     if any(k in c for k in ("体检", "健康", "checkup")):
         return {"ops": [{"type": "checkup"}]}
+    if "spawnprobe" in c:
+        return {"ops": [{"type": "spawn_probe"}]}
     return {"ops": [{"type": "checkup"}, {"type": "get_foreground"}]}
+
+# ------------------------------------------------------------- health 缓存
+#
+# dashboard 每 5 秒轮询 /v1/health，多个并发 health 会触发多个并发
+# adb subprocess，Windows 上 adb 并发会死锁/串行堆积导致端点挂死。
+# 修复：checkup 结果加 TTL 缓存，TTL 内直接返回缓存，不调 adb。
+
+HEALTH_TTL_S = 30.0        # checkup 正常结果缓存秒数
+HEALTH_ERR_TTL_S = 10.0    # checkup 异常结果缓存秒数（防异常风暴反复打 adb）
+HEALTH_CACHE = {"ts": 0.0, "phone": None, "err": False}
+HEALTH_CACHE_LOCK = threading.Lock()   # 保护 HEALTH_CACHE 读写
+HEALTH_REFRESH_LOCK = threading.Lock() # 串行化 checkup 执行，避免并发 adb
+
+def get_health_checkup(cfg):
+    """返回 (phone, checkup_cached, cache_age_s)。"""
+    now = time.time()
+    with HEALTH_CACHE_LOCK:
+        ts = HEALTH_CACHE["ts"]
+        if ts > 0:
+            ttl = HEALTH_ERR_TTL_S if HEALTH_CACHE["err"] else HEALTH_TTL_S
+            if now - ts < ttl:
+                return HEALTH_CACHE["phone"], True, now - ts
+    # 缓存失效/首次：执行 checkup（串行化，多个并发请求只跑一次 adb）
+    with HEALTH_REFRESH_LOCK:
+        # double-check：等锁期间可能已被其他请求刷新
+        now = time.time()
+        with HEALTH_CACHE_LOCK:
+            ts = HEALTH_CACHE["ts"]
+            if ts > 0:
+                ttl = HEALTH_ERR_TTL_S if HEALTH_CACHE["err"] else HEALTH_TTL_S
+                if now - ts < ttl:
+                    return HEALTH_CACHE["phone"], True, now - ts
+        try:
+            phone = adbops.checkup(cfg)
+            err = False
+        except Exception as e:
+            phone = {"ok": False, "fails": ["checkup exception: %s" % e]}
+            err = True
+        with HEALTH_CACHE_LOCK:
+            HEALTH_CACHE["ts"] = time.time()
+            HEALTH_CACHE["phone"] = phone
+            HEALTH_CACHE["err"] = err
+        return phone, False, 0.0
 
 # ------------------------------------------------------------- HTTP
 
@@ -307,13 +384,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/v1/health":
             cfg = self.server.cfg
-            try:
-                phone = adbops.checkup(cfg)
-            except Exception as e:
-                phone = {"ok": False, "fails": ["checkup exception: %s" % e]}
+            phone, cached, age = get_health_checkup(cfg)
             self._send(200, {
                 "service": "ok",
                 "phone_checkup": phone,
+                "checkup_cached": cached,
+                "cache_age_s": round(age, 2),
                 "queue_len": len(QUEUE),
                 "tasks_total": len(TASKS),
                 "adb_path": cfg["adb_path"],
@@ -494,14 +570,18 @@ def main():
                 QUEUE.remove(tid)
     w = threading.Thread(target=worker_loop, args=(cfg,), daemon=True)
     w.start()
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        httpd = ChiefServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        _log("[chief] FATAL bind failed: %s" % e)
+        raise
     httpd.cfg = cfg
-    print("[chief] phone-chief-service listening on http://127.0.0.1:%d" % port, flush=True)
-    print("[chief] adb=%s serial=%s" % (cfg["adb_path"], cfg["serial"]), flush=True)
+    _log("[chief] phone-chief-service listening on http://127.0.0.1:%d" % port)
+    _log("[chief] adb=%s serial=%s" % (cfg["adb_path"], cfg["serial"]))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("[chief] shutting down", flush=True)
+        _log("[chief] shutting down")
 
 if __name__ == "__main__":
     main()

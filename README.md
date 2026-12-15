@@ -7,14 +7,19 @@
 ## 架构图 / Architecture
 
 ```
-下单方 AI                 server.py                brain.py            adbops.py            手机
-   |  POST /v1/tasks  ->  | 任务队列 tasks.jsonl  -> | 自然语言->ops JSON -> | 体检门禁->串行执行 -> | adb
-   |  {"command":...}      | worker 线程取 queued     | (OpenAI 兼容 API)    | 每步校验 mCurrentFocus|
-   |                       | -> 落盘 results.jsonl <- | 解析失败->failed回执 <- | 熔断->failed回执       |
+下单方 AI                 server.py                brain.py            adbops.py           adb_bridge.py        手机
+   |  POST /v1/tasks  ->  | 任务队列 tasks.jsonl  -> | 自然语言->ops JSON -> | 体检门禁->串行执行 -> | 单次 adb 调用  -> | adb
+   |  {"command":...}      | worker 线程取 queued     | (OpenAI 兼容 API)    | 每步校验 mCurrentFocus| (短命 pythonw 进程) |
+   |                       | -> 落盘 results.jsonl <- | 解析失败->failed回执 <- | 熔断->failed回执       |                  |
    |  GET /v1/tasks/{id} <-+ 轮询 queued/running/done/failed
 ```
 
 流程：**下单 → AI 解析（api_key 为空时截图类任务兜底直执行）→ 串行执行（一次一个任务）→ 回执**。
+
+adb 调用经 `adb_bridge.py` 短命桥进程执行 + 失败退避重试。服务进程 spawn 子进程
+偶发秒死（rc=5 / 桥无输出，实测前台短命进程内 spawn 均正常）。服务进程老化后
+spawn 成片死亡（数分钟内由正常退化为全灭）时，`adbops` 连续失败 10 次自退
+（exit 42），由启动器循环 5 秒拉起全新进程自愈。
 
 ## API 文档 / API Reference
 
@@ -78,22 +83,22 @@ curl -s "http://127.0.0.1:8765/v1/logs?lines=200"   # service.log 最后 N 行�
 
 ### 系统级常驻（推荐，开机自启，与 WorkBuddy 等宿主无关）
 
-用 Windows 任务计划程序注册登录自启任务（用户级，无需管理员）：
+**启动文件夹 + VBS 循环启动器**（交互式登录上下文，规避任务计划程序环境对 adb
+数据流的挂死问题；循环拉起配合服务自愈）：
 
-```powershell
-$action = New-ScheduledTaskAction -Execute "C:\Users\<user>\AppData\Local\Programs\Python\Python312\pythonw.exe" `
-  -Argument "D:\03_Test03_db\android_scrcpy\103\chief\service\server.py" `
-  -WorkingDirectory "D:\03_Test03_db\android_scrcpy\103\chief\service"
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User <user>
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-Register-ScheduledTask -TaskName "PhoneChiefService" -Action $action -Trigger $trigger `
-  -Settings $settings -Description "103 手机主理人服务（HTTP 8765）" -Force
+1. 把 `startup_launcher.vbs` 复制到启动文件夹：
+
+```
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\phone-chief-service.vbs
 ```
 
-- `pythonw.exe` 无窗口静默运行；`-AtLogOn` 登录即启动；`-ExecutionTimeLimit Zero` 无超时；`-RestartCount 3` 崩溃 1 分钟内自动拉起
-- 管理：`Get-ScheduledTask -TaskName PhoneChiefService`（状态）、`Start-ScheduledTask`（手动启动）、`Stop-ScheduledTask`（停止）、`Unregister-ScheduledTask -TaskName PhoneChiefService`（卸载）
-- **已在本机注册并验证**（State: Running，health 200）
+2. 登录即自动启动；服务自愈退出（exit 42）后启动器 5 秒拉起全新进程。
+
+- `pythonw.exe` 无窗口静默运行；VBS `Do...Loop` 常驻循环
+- **已在本机部署**：启动文件夹已放 `phone-chief-service.vbs`（指向
+  `startup_launcher.vbs`），开机自启生效
+- 注意：本机旧版「任务计划程序 PhoneChiefService」方案已弃用（adb 数据流挂死），
+  如存在可 `Unregister-ScheduledTask -TaskName PhoneChiefService` 卸载
 
 ### 前台运行（调试）
 
