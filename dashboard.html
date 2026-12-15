@@ -70,6 +70,7 @@
   .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45);
                 display: flex; align-items: center; justify-content: center; z-index: 10; }
   .modal-mask[hidden] { display: none !important; }
+  .imgviewer[hidden] { display: none !important; }
   .modal { background: var(--card); border-radius: 10px; width: min(760px, 92vw);
            max-height: 84vh; display: flex; flex-direction: column;
            box-shadow: 0 12px 40px rgba(15,23,42,.25); }
@@ -80,19 +81,33 @@
   .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border);
                 display: flex; justify-content: flex-end; gap: 8px; }
   /* 对话气泡 */
-  .chat { margin: 10px 0; }
-  .msg { display: flex; flex-direction: column; margin: 8px 0; }
-  .msg .who { font-size: 11px; color: var(--muted); margin: 0 0 3px 4px; }
-  .msg.chief .who { color: var(--blue); }
-  .bubble { max-width: 82%; padding: 9px 12px; border-radius: 12px;
-            font-size: 13px; line-height: 1.55; white-space: pre-wrap;
-            word-break: break-all; box-shadow: 0 1px 2px rgba(15,23,42,.08); }
-  .msg.me { align-items: flex-end; }
+  .chat { margin: 14px 0; padding: 4px 2px; }
+  .msg { display: flex; gap: 10px; margin: 12px 0; align-items: flex-start; }
+  .msg.me { flex-direction: row-reverse; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; flex: none;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 15px; }
+  .msg.me .avatar { background: #2563eb; color: #fff; }
+  .msg.chief .avatar { background: #e0e7ff; }
+  .msg .col { display: flex; flex-direction: column; max-width: 76%; }
+  .msg .who { font-size: 11px; color: var(--muted); margin: 0 0 4px; }
+  .msg.me .who { text-align: right; }
+  .bubble { padding: 10px 13px; border-radius: 12px;
+            font-size: 13.5px; line-height: 1.6; white-space: pre-wrap;
+            word-break: break-word; box-shadow: 0 1px 3px rgba(15,23,42,.1); }
   .msg.me .bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 3px; }
-  .msg.chief .bubble { background: #f1f5f9; border: 1px solid var(--border);
+  .msg.chief .bubble { background: #f8fafc; border: 1px solid var(--border);
                        border-bottom-left-radius: 3px; }
-  .bubble img { display: block; max-width: 100%; border-radius: 6px;
-                margin-top: 6px; cursor: zoom-in; border: 1px solid var(--border); }
+  /* 对话内图片默认小图，点开看原尺寸 */
+  .bubble img { display: block; width: 220px; max-width: 100%; height: auto;
+                border-radius: 8px; margin-top: 8px; cursor: zoom-in;
+                border: 1px solid var(--border); box-shadow: 0 1px 4px rgba(15,23,42,.12); }
+  /* 图片查看器（原尺寸，可滚动） */
+  .imgviewer { position: fixed; inset: 0; background: rgba(15,23,42,.88);
+               display: flex; align-items: center; justify-content: center;
+               z-index: 20; cursor: zoom-out; }
+  .imgviewer img { max-width: 96vw; max-height: 92vh; border-radius: 6px;
+                  box-shadow: 0 8px 32px rgba(0,0,0,.4); }
   .bubble .ok { color: var(--green); font-weight: 600; }
   .bubble .bad { color: var(--red); }
   .bubble details { margin-top: 6px; font-size: 11px; color: var(--muted); }
@@ -484,10 +499,14 @@ function openTaskModal(customer) {
     var reply = chiefReply(t);
     html += '<div class="chat">' +
       '<div class="msg me">' +
+      '<div class="avatar">👤</div>' +
+      '<div class="col">' +
       '<div class="who">' + esc(t.customer || "anonymous") +
         " · " + esc((t.created_at || "").replace("T", " ")) + "</div>" +
-      '<div class="bubble">' + esc(t.command || "") + "</div></div>" +
+      '<div class="bubble">' + esc(t.command || "") + "</div></div></div>" +
       '<div class="msg chief">' +
+      '<div class="avatar">🐾</div>' +
+      '<div class="col">' +
       '<div class="who">主理人 · ' +
         esc((t.done_at || t.created_at || "").replace("T", " ")) + "</div>" +
       '<div class="bubble">' +
@@ -506,6 +525,22 @@ $("taskClose").addEventListener("click", function () { $("taskModal").hidden = t
 $("taskModal").addEventListener("click", function (e) {
   if (e.target === this) this.hidden = true;
 });
+
+/* 图片查看器：点对话中的小图 -> 原尺寸查看（点空白关闭） */
+var viewer = document.createElement("div");
+viewer.className = "imgviewer";
+viewer.hidden = true;
+viewer.innerHTML = '<img alt="">';
+document.body.appendChild(viewer);
+viewer.addEventListener("click", function () { viewer.hidden = true; });
+document.addEventListener("click", function (e) {
+  if (e.target.tagName === "IMG" && e.target !== viewer.querySelector("img")) {
+    viewer.querySelector("img").src = e.target.src;
+    viewer.hidden = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }
+}, true);
 $("taskClear").addEventListener("click", function () {
   if (!confirm("确认清空全部任务与操作记录？此操作不可恢复。")) return;
   fetch("/v1/tasks/clear", { method: "POST" })
@@ -578,8 +613,9 @@ function renderOrderFeedback(t) {
     (t.done_at ? " · " + esc(t.done_at.replace("T", " ")) : "") + "</div>" +
     '<div style="background:#f1f5f9;border:1px solid var(--border);padding:8px 12px;' +
     'border-radius:12px;display:inline-block;max-width:100%;white-space:pre-wrap">' +
-    (reply.img ? '<img src="' + reply.img + '" style="display:block;max-width:100%;' +
-      'border-radius:6px;margin-bottom:6px;border:1px solid var(--border)">' : "") +
+    (reply.img ? '<img src="' + reply.img + '" class="bubble-img" style="display:block;width:220px;' +
+      'max-width:100%;height:auto;border-radius:8px;margin-bottom:6px;cursor:zoom-in;' +
+      'border:1px solid var(--border);box-shadow:0 1px 4px rgba(15,23,42,.12)">' : "") +
     esc(reply.text).replace(/✗/g, '<span style="color:var(--red)">✗</span>') +
     (st === "failed" && t.error
       ? ' <span style="color:var(--red)">（' + esc(t.error) + "）</span>" : "") +
