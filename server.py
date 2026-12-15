@@ -539,6 +539,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"ok": True, "deleted": key_id})
             return
+        if path == "/v1/tasks/clear":
+            with LOCK:
+                TASKS.clear()
+                RESULTS.clear()
+                QUEUE.clear()
+            for p in (TASKS_FILE, RESULTS_FILE):
+                try:
+                    open(p, "w").close()
+                except Exception:
+                    pass
+            _log("[chief] task history cleared via dashboard")
+            self._send(200, {"ok": True, "cleared": True})
+            return
         if path != "/v1/tasks":
             self._send(404, {"error": "not found", "path": path})
             return

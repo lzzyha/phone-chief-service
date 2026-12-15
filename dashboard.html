@@ -66,6 +66,24 @@
   .orderrow { display: grid; grid-template-columns: 1fr 160px auto; gap: 12px; }
   textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border);
              border-radius: 6px; font-size: 13px; resize: vertical; min-height: 42px; }
+  /* 弹窗 */
+  .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45);
+                display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal { background: var(--card); border-radius: 10px; width: min(760px, 92vw);
+           max-height: 84vh; display: flex; flex-direction: column;
+           box-shadow: 0 12px 40px rgba(15,23,42,.25); }
+  .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+                border-bottom: 1px solid var(--border); }
+  .modal-head h2 { font-size: 15px; margin: 0; flex: 1; }
+  .modal-body { padding: 14px 18px; overflow-y: auto; }
+  .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border);
+                display: flex; justify-content: flex-end; gap: 8px; }
+  .taskcmd { background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;
+             padding: 8px 10px; margin: 8px 0; font-size: 13px; }
+  .taskops { font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1;
+            white-space: pre-wrap; word-break: break-all; background: #0f172a;
+            border-radius: 6px; padding: 8px 10px; margin: 6px 0;
+            max-height: 220px; overflow-y: auto; }
   /* toast */
   #toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
            background: #0f172a; color: #fff; padding: 10px 20px; border-radius: 8px;
@@ -84,56 +102,73 @@
     <span id="healthDot" class="dot"></span>
     <h1>103 手机主理人</h1>
     <span id="healthInfo" class="healthinfo">检测中…</span>
+    <button id="cfgBtn" style="margin-left:auto">服务配置</button>
   </div>
 
-  <!-- 2. 配置区 -->
-  <div class="card">
-    <h2>服务配置</h2>
-    <div class="cfggrid">
-      <div>
-        <label>API Key</label>
-        <div class="keyrow">
-          <input id="cfgKey" type="password" placeholder="sk-...">
-          <span class="toggle" id="keyToggle">显示</span>
+  <!-- 配置弹窗（点顶栏「服务配置」打开） -->
+  <div id="cfgModal" class="modal-mask" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h2>服务配置</h2>
+        <button id="cfgClose" class="ghost">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="cfggrid">
+          <div>
+            <label>API Key</label>
+            <div class="keyrow">
+              <input id="cfgKey" type="password" placeholder="sk-...">
+              <span class="toggle" id="keyToggle">显示</span>
+            </div>
+          </div>
+          <div>
+            <label>Base URL</label>
+            <input id="cfgBase" type="text" placeholder="https://api.openai.com/v1">
+          </div>
+          <div>
+            <label>Model</label>
+            <input id="cfgModel" type="text" placeholder="gpt-4o-mini">
+          </div>
+        </div>
+        <div style="margin-top:12px">
+          <button id="saveCfg">保存配置</button>
+          <button id="saveAsKey" class="ghost" style="margin-left:8px">另存为新Key</button>
+          <span id="keyMask" class="hint"></span>
+        </div>
+        <div style="margin-top:16px">
+          <h2 style="font-size:14px">已保存的 API Key</h2>
+          <table>
+            <thead>
+              <tr><th>备注名</th><th>Key（打码）</th><th>Base URL / Model</th>
+                  <th>创建时间</th><th>操作</th></tr>
+            </thead>
+            <tbody id="keyRows"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
+          </table>
         </div>
       </div>
-      <div>
-        <label>Base URL</label>
-        <input id="cfgBase" type="text" placeholder="https://api.openai.com/v1">
-      </div>
-      <div>
-        <label>Model</label>
-        <input id="cfgModel" type="text" placeholder="gpt-4o-mini">
-      </div>
-    </div>
-    <div style="margin-top:12px">
-      <button id="saveCfg">保存配置</button>
-      <button id="saveAsKey" class="ghost" style="margin-left:8px">另存为新Key</button>
-      <span id="keyMask" class="hint"></span>
     </div>
   </div>
 
-  <!-- 2b. 已保存的 API Key -->
-  <div class="card" id="keysCard">
-    <h2>已保存的 API Key</h2>
-    <table>
-      <thead>
-        <tr><th>备注名</th><th>Key（打码）</th><th>Base URL / Model</th>
-            <th>创建时间</th><th>操作</th></tr>
-      </thead>
-      <tbody id="keyRows"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
-    </table>
+  <!-- 任务详情弹窗（点「详情」打开） -->
+  <div id="taskModal" class="modal-mask" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="taskModalTitle">任务详情</h2>
+        <button id="taskClear" class="ghost" style="color:var(--red);border-color:var(--red)">清空记录</button>
+        <button id="taskClose" class="ghost">关闭</button>
+      </div>
+      <div class="modal-body" id="taskModalBody"></div>
+    </div>
   </div>
 
-  <!-- 3. 实时任务区 -->
+  <!-- 3. 实时任务区（按下单方聚合） -->
   <div class="card" id="tasksCard">
     <h2>实时任务</h2>
     <table>
       <thead>
-        <tr><th>task_id</th><th>下单方</th><th>任务内容</th><th>状态</th>
-            <th>当前步骤</th><th>结果摘要</th></tr>
+        <tr><th>下单方</th><th>请求次数</th><th>任务状态</th><th>操作</th></tr>
       </thead>
-      <tbody id="taskRows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+      <tbody id="taskRows"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
     </table>
   </div>
 
@@ -196,6 +231,14 @@ function refreshHealth() {
     $("healthInfo").textContent = "服务不可达";
   });
 }
+
+/* ---------- 配置弹窗 ---------- */
+$("cfgBtn").addEventListener("click", function () {
+  $("cfgModal").hidden = false;
+  loadConfig();
+  refreshKeys();
+});
+$("cfgClose").addEventListener("click", function () { $("cfgModal").hidden = true; });
 
 /* ---------- 配置区 ---------- */
 function loadConfig() {
@@ -304,7 +347,6 @@ function renderKeys(keys) {
           $("cfgKey").type = "text";
           $("keyToggle").textContent = "隐藏";
           toast("已载入编辑，保存配置即生效", true);
-          document.querySelector(".card").scrollIntoView({ behavior: "smooth" });
         })
         .catch(function () { toast("请求失败", false); });
     });
@@ -324,54 +366,87 @@ function renderKeys(keys) {
   });
 }
 
-/* ---------- 任务区 ---------- */
-function summarizeResult(result, limit) {
-  var s;
-  if (result == null) return "";
-  if (typeof result === "string") s = result;
-  else if (Array.isArray(result)) {
-    s = result.length
-      ? (typeof result[result.length - 1] === "object"
-          ? JSON.stringify(result[result.length - 1]) : String(result[result.length - 1]))
-      : "";
-  } else { s = JSON.stringify(result); }
-  s = String(s).replace(/\s+/g, " ");
-  return s.length > limit ? s.slice(0, limit) + "…" : s;
-}
-function currentStep(task) {
-  if (task.status !== "running") return "";
-  var r = task.result;
-  if (Array.isArray(r) && r.length) {
-    var last = r[r.length - 1];
-    return last && last.op ? "执行: " + esc(last.op) : "执行中";
-  }
-  return "执行中";
-}
+/* ---------- 任务区（按下单方聚合） ---------- */
 function renderTasks(tasks) {
   var tb = $("taskRows");
   if (!tasks.length) {
-    tb.innerHTML = '<tr><td colspan="6" class="empty">暂无任务</td></tr>';
+    tb.innerHTML = '<tr><td colspan="4" class="empty">暂无任务</td></tr>';
     return;
   }
-  var html = "";
+  var groups = {};
   tasks.forEach(function (t) {
-    var cls = "badge " + (t.status || "queued");
-    var step = currentStep(t);
-    var summary = summarizeResult(t.result, 80);
-    html += "<tr" + (t.status === "running" ? ' class="running"' : "") + ">" +
-      '<td class="mono">' + esc(t.task_id) + "</td>" +
-      "<td>" + esc(t.customer) + "</td>" +
-      "<td>" + esc(t.command) + "</td>" +
-      '<td><span class="' + cls + '">' + esc(t.status) + "</span></td>" +
-      "<td>" + (step || "—") + "</td>" +
-      '<td title="' + esc(summarizeResult(t.result, 400)) + '">' +
-      (summary ? esc(summary) : '<span style="color:#94a3b8">—</span>') + "</td></tr>";
+    var c = t.customer || "anonymous";
+    if (!groups[c]) groups[c] = { customer: c, count: 0, latest: null, tasks: [] };
+    groups[c].count += 1;
+    groups[c].tasks.push(t);
+    if (!groups[c].latest || (t.created_at || "") >= (groups[c].latest.created_at || "")) {
+      groups[c].latest = t;
+    }
+  });
+  var html = "";
+  Object.keys(groups).forEach(function (c) {
+    var g = groups[c];
+    var st = g.latest.status || "queued";
+    html += "<tr" + (st === "running" ? ' class="running"' : "") + ">" +
+      "<td>" + esc(g.customer) + "</td>" +
+      "<td>" + g.count + "</td>" +
+      '<td><span class="badge ' + st + '">' + esc(st) + "</span></td>" +
+      '<td><button class="ghost" data-detail="' + esc(c) + '">详情</button></td></tr>';
   });
   tb.innerHTML = html;
+  tb.querySelectorAll("[data-detail]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openTaskModal(this.getAttribute("data-detail"));
+    });
+  });
 }
+
+/* ---------- 任务详情弹窗（对话 + 操作记录，可清空） ---------- */
+function openTaskModal(customer) {
+  var tasks = (window._allTasks || []).filter(function (t) {
+    return (t.customer || "anonymous") === customer;
+  });
+  $("taskModalTitle").textContent = customer + " 的对话与操作记录";
+  var html = "";
+  if (!tasks.length) {
+    html = '<div class="empty">暂无记录</div>';
+  }
+  tasks.slice().reverse().forEach(function (t) {
+    var ops = "";
+    try {
+      ops = JSON.stringify(t.result || [], null, 1);
+    } catch (e) { ops = String(t.result); }
+    html += '<div class="taskcmd">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px">' +
+      '<span>' + esc(t.command) + "</span>" +
+      '<span class="badge ' + esc(t.status || "queued") + '">' + esc(t.status || "queued") + "</span></div>" +
+      '<div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px">' +
+      esc((t.created_at || "") + (t.done_at ? " → " + t.done_at : "")) +
+      (t.error ? " · 错误: " + esc(t.error) : "") + "</div>" +
+      (ops && ops !== "[]" ? '<pre class="taskops">' + esc(ops) + "</pre>" : "") +
+      "</div>";
+  });
+  $("taskModalBody").innerHTML = html;
+  $("taskModal").hidden = false;
+}
+$("taskClose").addEventListener("click", function () { $("taskModal").hidden = true; });
+$("taskClear").addEventListener("click", function () {
+  if (!confirm("确认清空全部任务与操作记录？此操作不可恢复。")) return;
+  fetch("/v1/tasks/clear", { method: "POST" })
+    .then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+    .then(function (pair) {
+      if (pair[0]) { toast("已清空任务记录", true); $("taskModal").hidden = true; refreshTasks(); }
+      else { toast("清空失败: " + (pair[1].error || ""), false); }
+    })
+    .catch(function () { toast("清空请求失败", false); });
+});
+
 function refreshTasks() {
   fetch("/v1/tasks").then(function (r) { return r.json(); })
-    .then(function (d) { renderTasks(d.tasks || []); })
+    .then(function (d) {
+      window._allTasks = d.tasks || [];
+      renderTasks(d.tasks || []);
+    })
     .catch(function () {});
 }
 
