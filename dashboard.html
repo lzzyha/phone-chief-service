@@ -79,12 +79,26 @@
   .modal-body { padding: 14px 18px; overflow-y: auto; }
   .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border);
                 display: flex; justify-content: flex-end; gap: 8px; }
-  .taskcmd { background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;
-             padding: 8px 10px; margin: 8px 0; font-size: 13px; }
-  .taskops { font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1;
-            white-space: pre-wrap; word-break: break-all; background: #0f172a;
-            border-radius: 6px; padding: 8px 10px; margin: 6px 0;
-            max-height: 220px; overflow-y: auto; }
+  /* 对话气泡 */
+  .chat { margin: 10px 0; }
+  .msg { display: flex; flex-direction: column; margin: 8px 0; }
+  .msg .who { font-size: 11px; color: var(--muted); margin: 0 0 3px 4px; }
+  .msg.chief .who { color: var(--blue); }
+  .bubble { max-width: 82%; padding: 9px 12px; border-radius: 12px;
+            font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+            word-break: break-all; box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+  .msg.me { align-items: flex-end; }
+  .msg.me .bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 3px; }
+  .msg.chief .bubble { background: #f1f5f9; border: 1px solid var(--border);
+                       border-bottom-left-radius: 3px; }
+  .bubble img { display: block; max-width: 100%; border-radius: 6px;
+                margin-top: 6px; cursor: zoom-in; border: 1px solid var(--border); }
+  .bubble .ok { color: var(--green); font-weight: 600; }
+  .bubble .bad { color: var(--red); }
+  .bubble details { margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .bubble details pre { font-family: Consolas, monospace; font-size: 11px;
+            background: #0f172a; color: #cbd5e1; padding: 6px 8px; border-radius: 6px;
+            max-height: 140px; overflow: auto; margin: 4px 0 0; }
   /* toast */
   #toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
            background: #0f172a; color: #fff; padding: 10px 20px; border-radius: 8px;
@@ -406,30 +420,84 @@ function renderTasks(tasks) {
   });
 }
 
-/* ---------- 任务详情弹窗（对话 + 操作记录，可清空） ---------- */
+/* ---------- 主理人回复（把 ops 结果翻成对话语言） ---------- */
+function chiefReply(t) {
+  var result = t.result;
+  var ops = [];
+  try { ops = Array.isArray(result) ? result : []; } catch (e) { ops = []; }
+  var reply = { text: "", img: "", detail: "" };
+  if (t.status === "failed") {
+    reply.text = "执行失败：" + (t.error || "未知错误");
+    reply.detail = t.error || "";
+    return reply;
+  }
+  if (!ops.length) { reply.text = "（无执行记录）"; return reply; }
+  var lines = [];
+  var last = ops[ops.length - 1];
+  if (last && last.op === "screenshot") {
+    var r = last.result || {};
+    reply.img = "/v1/screenshot/" + t.task_id;
+    reply.text = "已截图 ✓ （" + (r.bytes ? (r.bytes / 1024).toFixed(1) + " KB" : "") + "）";
+    reply.detail = JSON.stringify(last.result || {});
+    return reply;
+  }
+  if (last && last.op === "checkup") {
+    var items = (last.result || {}).items || {};
+    function kv(name) {
+      var it = items[name];
+      return it ? (it.ok ? "✓ " + name + ": " + it.value : "✗ " + name + ": " + it.value) : "";
+    }
+    var ls = [kv("connection"), kv("attendpeer_version"),
+              kv("alarms"), kv("mCurrentFocus"), kv("attendpeer_process")];
+    reply.text = ls.filter(Boolean).join("\n");
+    reply.detail = JSON.stringify(last.result || {});
+    return reply;
+  }
+  if (last && last.op === "open_app") {
+    reply.text = "已打开 " + ((last.result || {}).package || "") + " ✓";
+    reply.detail = JSON.stringify(last.result || {});
+    return reply;
+  }
+  if (last && last.op === "get_foreground") {
+    reply.text = "当前前台：" + ((last.result || {}).mCurrentFocus || "未知") + " ✓";
+    reply.detail = JSON.stringify(last.result || {});
+    return reply;
+  }
+  var o = last.result || {};
+  reply.text = "已执行：" + (o.command || last.op || "操作") +
+    (o.output ? "\n" + String(o.output).slice(0, 300) : "");
+  reply.detail = JSON.stringify(last.result || {});
+  return reply;
+}
+
+/* ---------- 任务详情弹窗（对话形式） ---------- */
 function openTaskModal(customer) {
   var tasks = (window._allTasks || []).filter(function (t) {
     return (t.customer || "anonymous") === customer;
   });
-  $("taskModalTitle").textContent = customer + " 的对话与操作记录";
+  $("taskModalTitle").textContent = customer + " 与主理人的对话";
   var html = "";
   if (!tasks.length) {
     html = '<div class="empty">暂无记录</div>';
   }
   tasks.slice().reverse().forEach(function (t) {
-    var ops = "";
-    try {
-      ops = JSON.stringify(t.result || [], null, 1);
-    } catch (e) { ops = String(t.result); }
-    html += '<div class="taskcmd">' +
-      '<div style="display:flex;justify-content:space-between;gap:8px">' +
-      '<span>' + esc(t.command) + "</span>" +
-      '<span class="badge ' + esc(t.status || "queued") + '">' + esc(t.status || "queued") + "</span></div>" +
-      '<div class="mono" style="color:#94a3b8;font-size:11px;margin-top:4px">' +
-      esc((t.created_at || "") + (t.done_at ? " → " + t.done_at : "")) +
-      (t.error ? " · 错误: " + esc(t.error) : "") + "</div>" +
-      (ops && ops !== "[]" ? '<pre class="taskops">' + esc(ops) + "</pre>" : "") +
-      "</div>";
+    var reply = chiefReply(t);
+    html += '<div class="chat">' +
+      '<div class="msg me">' +
+      '<div class="who">' + esc(t.customer || "anonymous") +
+        " · " + esc((t.created_at || "").replace("T", " ")) + "</div>" +
+      '<div class="bubble">' + esc(t.command || "") + "</div></div>" +
+      '<div class="msg chief">' +
+      '<div class="who">主理人 · ' +
+        esc((t.done_at || t.created_at || "").replace("T", " ")) + "</div>" +
+      '<div class="bubble">' +
+        (reply.img
+          ? '<img src="' + reply.img + '" alt="screenshot" loading="lazy">' : "") +
+        esc(reply.text).replace(/✗/g, '<span class="bad">✗</span>') +
+        (reply.detail
+          ? '<details>执行记录<summary>展开原始 ops</summary><pre>' +
+            esc(reply.detail) + "</pre></details>" : "") +
+      "</div></div></div>";
   });
   $("taskModalBody").innerHTML = html;
   $("taskModal").hidden = false;
@@ -494,14 +562,29 @@ function stopOrderPoll() {
   if (orderPollTimer) { clearTimeout(orderPollTimer); orderPollTimer = null; }
 }
 function renderOrderFeedback(t) {
+  var reply = chiefReply(t);
   var st = t.status || "queued";
-  var color = st === "done" ? "var(--green)" : st === "failed" ? "var(--red)" : "var(--blue)";
-  var mark = st === "done" ? " ✓ 完成" : st === "failed" ? " ✗ 失败" : "";
-  $("orderFeedback").innerHTML =
-    '已下单 <span class="mono">' + esc(t.task_id) + "</span> · " +
-    '<span class="badge ' + st + '">' + esc(st) + "</span>" +
-    (t.error ? ' · <span style="color:var(--red)">' + esc(t.error) + "</span>" : "") +
-    mark;
+  var html = "";
+  html += '<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:6px">' +
+    '<div style="flex:1">' +
+    '<div style="font-size:11px;color:var(--muted);margin-bottom:3px">' +
+    esc(t.customer || "anonymous") + " · " + esc((t.created_at || "").replace("T", " ")) + "</div>" +
+    '<div style="background:#2563eb;color:#fff;padding:8px 12px;border-radius:12px;' +
+    'display:inline-block;max-width:100%;white-space:pre-wrap">' +
+    esc(t.command || "") + "</div></div></div>";
+  html += '<div style="display:flex;gap:10px;align-items:flex-start">' +
+    '<div style="flex:1">' +
+    '<div style="font-size:11px;color:var(--blue);margin-bottom:3px">主理人' +
+    (t.done_at ? " · " + esc(t.done_at.replace("T", " ")) : "") + "</div>" +
+    '<div style="background:#f1f5f9;border:1px solid var(--border);padding:8px 12px;' +
+    'border-radius:12px;display:inline-block;max-width:100%;white-space:pre-wrap">' +
+    (reply.img ? '<img src="' + reply.img + '" style="display:block;max-width:100%;' +
+      'border-radius:6px;margin-bottom:6px;border:1px solid var(--border)">' : "") +
+    esc(reply.text).replace(/✗/g, '<span style="color:var(--red)">✗</span>') +
+    (st === "failed" && t.error
+      ? ' <span style="color:var(--red)">（' + esc(t.error) + "）</span>" : "") +
+    "</div></div></div>";
+  $("orderFeedback").innerHTML = html;
 }
 function pollOrder(tid) {
   fetch("/v1/tasks/" + tid).then(function (r) { return r.json(); })
@@ -530,7 +613,8 @@ function submitOrder() {
       if (d.task_id) {
         $("cmdInput").value = "";
         stopOrderPoll();
-        renderOrderFeedback({ task_id: d.task_id, status: "queued", customer: customer });
+        renderOrderFeedback({ task_id: d.task_id, status: "queued", customer: customer,
+                            command: cmd });
         pollOrder(d.task_id);
         $("tasksCard").scrollIntoView({ behavior: "smooth" });
       } else {

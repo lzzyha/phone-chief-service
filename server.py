@@ -382,6 +382,26 @@ class Handler(BaseHTTPRequestHandler):
             n = query.get("lines", ["200"])[0]
             self._send(200, {"lines": tail_log_lines(n)})
             return
+        if path.startswith("/v1/screenshot/"):
+            import re as _re
+            tid = path[len("/v1/screenshot/"):].strip("/")
+            if not _re.fullmatch(r"[a-f0-9]{12}", tid or ""):
+                self._send(400, {"error": "bad task_id"})
+                return
+            cfg = self.server.cfg
+            png = os.path.join(cfg.get("screenshot_dir", ""), tid + ".png")
+            if not os.path.isfile(png):
+                self._send(404, {"error": "screenshot not found", "task_id": tid})
+                return
+            with open(png, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/v1/health":
             cfg = self.server.cfg
             phone, cached, age = get_health_checkup(cfg)
