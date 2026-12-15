@@ -114,14 +114,30 @@ def checkup(cfg):
     """操作前体检：连接 / AttendPeer 版本 / 闹钟数 / mCurrentFocus / 进程。"""
     result = {"ok": False, "items": {}, "fails": []}
 
-    # 1) 连接
+    # 1) 连接（失败时自愈：disconnect -> connect 重试一次）
+    ok_conn = False
+    state = ""
+    detail = ""
     try:
-        state = _run(cfg, ["get-state"]).strip()
+        state = _run(cfg, ["get-state"], timeout=10).strip()
         ok_conn = (state == "device")
-        result["items"]["connection"] = {"value": state, "ok": ok_conn}
     except AdbError as e:
-        ok_conn = False
-        result["items"]["connection"] = {"value": str(e), "ok": False}
+        state = str(e)
+    if not ok_conn:
+        # 自愈：adb 连接瞬时断开/超时 -> disconnect 再 connect，等 2 秒重检一次
+        try:
+            _run(cfg, ["disconnect"], timeout=15)
+            _run(cfg, ["connect", cfg.get("serial", "")], timeout=20)
+            time.sleep(2)
+            state = _run(cfg, ["get-state"], timeout=10).strip()
+            ok_conn = (state == "device")
+        except AdbError as e:
+            state = "%s（已尝试重连失败）" % state
+            detail = "已尝试重连失败"
+    conn_item = {"value": state, "ok": ok_conn}
+    if detail:
+        conn_item["detail"] = detail
+    result["items"]["connection"] = conn_item
     if not ok_conn:
         result["fails"].append("connection")
 
