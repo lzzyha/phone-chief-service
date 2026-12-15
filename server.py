@@ -48,11 +48,16 @@ DEFAULT_CONFIG = {
     "min_alarm_count": 8,
 }
 
-QUEUE = []          # task_id list, FIFO
+QUEUE = []          # task_id list
 LOCK = threading.Lock()
 TASKS = {}          # task_id -> task dict
 RESULTS = {}        # task_id -> result dict
 WORKER_RUNNING = False
+
+# 插队调度：长任务（拟人化浏览）执行时在 op 边界让位给短任务；
+# 防抖：长任务每 PREEMPT_MIN_INTERVAL 秒最多被插队一次，避免短任务风暴饿死长任务。
+PREEMPT_MIN_INTERVAL = 60.0
+_last_preempt = 0.0
 
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
@@ -150,12 +155,13 @@ def persist_tasks():
             f.write(json.dumps(t, ensure_ascii=False) + "\n")
     os.replace(tmp, TASKS_FILE)
 
-def new_task(command, customer):
+def new_task(command, customer, priority="quick"):
     tid = uuid.uuid4().hex[:12]
     task = {
         "task_id": tid,
         "command": command,
         "customer": customer or "anonymous",
+        "priority": priority,   # quick=短任务（可插队）/ long=长任务（拟人化浏览）
         "status": "queued",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "done_at": None,
@@ -185,14 +191,21 @@ def write_result(tid, status, result, error):
 
 # ------------------------------------------------------------- worker
 
+def pick_next_task():
+    """取下一个任务：quick 优先（长任务运行中靠插队机制，不在此抢）。"""
+    with LOCK:
+        for i, t in enumerate(QUEUE):
+            if TASKS.get(t, {}).get("priority", "quick") == "quick":
+                return QUEUE.pop(i)
+        return QUEUE.pop(0) if QUEUE else None
+
 def worker_loop(cfg):
     global WORKER_RUNNING
     WORKER_RUNNING = True
     while True:
         # 热生效：每个任务实时重读 config.json（POST /v1/config 改动无需重启）
         cfg = load_config()
-        with LOCK:
-            tid = QUEUE.pop(0) if QUEUE else None
+        tid = pick_next_task()
         if tid is None:
             time.sleep(0.4)
             continue
@@ -201,6 +214,25 @@ def worker_loop(cfg):
                 TASKS[tid]["status"] = "running"
             persist_tasks()
         run_task(cfg, tid)
+
+def preempt_quick(cfg):
+    """长任务 op 边界插队：有 quick 任务在排队且过防抖窗口 ->
+    取出来完整执行完，再回到长任务。只在 op 边界调用，绝不打断 op 中途。"""
+    global _last_preempt
+    now = time.time()
+    if now - _last_preempt < PREEMPT_MIN_INTERVAL:
+        return
+    picked = None
+    with LOCK:
+        for i, t in enumerate(QUEUE):
+            if TASKS.get(t, {}).get("priority", "quick") == "quick":
+                picked = QUEUE.pop(i)
+                break
+    if not picked:
+        return
+    _last_preempt = now
+    _log("[chief] preempting long task with quick task %s" % picked)
+    run_task(cfg, picked)
 
 def run_task(cfg, tid):
     with LOCK:
@@ -239,6 +271,9 @@ def run_task(cfg, tid):
                 _log("[task] %s FAILED %s" % (tid, err[:200]))
                 return
             steps.append({"op": op.get("type"), "result": r})
+            # 长任务 op 边界：短任务插队（quick 任务不检查，秒级完成无需插队）
+            if task.get("priority") == "long":
+                preempt_quick(cfg)
         write_result(tid, "done", steps, None)
         try:
             summary = json.dumps(steps, ensure_ascii=False)
@@ -585,8 +620,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "field 'command' is required"})
             return
         customer = (body.get("customer") or "anonymous").strip() or "anonymous"
-        task = new_task(command, customer)
-        self._send(200, {"task_id": task["task_id"], "status": task["status"]})
+        priority = (body.get("priority") or "quick").strip().lower()
+        if priority not in ("quick", "long"):
+            self._send(400, {"error": "priority must be 'quick' or 'long'"})
+            return
+        task = new_task(command, customer, priority)
+        self._send(200, {"task_id": task["task_id"], "status": task["status"],
+                        "priority": task["priority"]})
 
 def main():
     cfg = load_config()
