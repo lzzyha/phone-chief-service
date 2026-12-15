@@ -1,7 +1,7 @@
 {
-  "api_key": "",
-  "base_url": "https://api.openai.com/v1",
-  "model": "gpt-4o-mini",
+  "api_key": "sk-pjg8HrtkX0uVIhAsW9De6EUKEJtSxsbuWgTiXNq9gydZ1t422H8i",
+  "base_url": "https://api-maas.teleai.com.cn/v1",
+  "model": "Xing4.1-Preview",
   "adb_path": "D:/03_Test03_wb/envs/toolchain/android-sdk/platform-tools/adb.exe",
   "serial": "AREMUT5421001023",
   "port": 8765,
