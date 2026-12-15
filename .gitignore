@@ -1,0 +1,12 @@
+# runtime data
+service.log
+tasks.jsonl
+results.jsonl
+screenshots/
+
+# python
+__pycache__/
+*.pyc
+
+# OS
+Thumbs.db

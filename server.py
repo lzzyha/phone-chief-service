@@ -1,0 +1,370 @@
+# -*- coding: utf-8 -*-
+"""server.py - 103 手机主理人服务（ThreadingHTTPServer，端口 8765）。
+
+接口：
+  POST /v1/tasks          下单 {"command","customer"} -> {"task_id","status":"queued"}
+  GET  /v1/tasks/{id}    轮询 {"task_id","status","command","result","error"}
+  GET  /v1/health        服务+手机体检
+  GET  /v1/tasks         全部任务列表（调试）
+
+任务队列落盘 tasks.jsonl（追加），结果 results.jsonl（追加），重启不丢任务。
+串行执行：worker 线程一次只跑一个任务。
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adbops
+import brain
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+TASKS_FILE = os.path.join(BASE_DIR, "tasks.jsonl")
+RESULTS_FILE = os.path.join(BASE_DIR, "results.jsonl")
+
+DEFAULT_CONFIG = {
+    "api_key": "",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "adb_path": "D:/03_Test03_wb/envs/toolchain/android-sdk/platform-tools/adb.exe",
+    "serial": "AREMUT5421001023",
+    "port": 8765,
+    "screenshot_dir": "D:/03_Test03_db/android_scrcpy/103/screenshots",
+    "attendpeer_package": "cn.workbuddy.attendpeer",
+    "min_alarm_count": 8,
+}
+
+QUEUE = []          # task_id list, FIFO
+LOCK = threading.Lock()
+TASKS = {}          # task_id -> task dict
+RESULTS = {}        # task_id -> result dict
+WORKER_RUNNING = False
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        except Exception as e:
+            print("[config] load failed, use defaults: %s" % e)
+    else:
+        save_config(cfg)
+    return cfg
+
+def save_config(cfg):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+def mask_api_key(key):
+    """api_key 打码：只显示前6位 + ***。"""
+    key = (key or "").strip()
+    if not key:
+        return ""
+    return key[:6] + "***"
+
+def tail_log_lines(n):
+    """service.log 最后 N 行（默认200，最大1000）。"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = 200
+    n = max(1, min(n, 1000))
+    try:
+        with open(os.path.join(BASE_DIR, "service.log"), "r",
+                  encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return []
+    return [l.rstrip("\r\n") for l in lines[-n:]]
+
+def _append(path, obj):
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+def _load_jsonl(path, sink):
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict) and obj.get("task_id"):
+                sink[obj["task_id"]] = obj
+
+def persist_tasks():
+    """tasks.jsonl 全量重写（队列快照），保证重启可恢复。"""
+    tmp = TASKS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for t in TASKS.values():
+            f.write(json.dumps(t, ensure_ascii=False) + "\n")
+    os.replace(tmp, TASKS_FILE)
+
+def new_task(command, customer):
+    tid = uuid.uuid4().hex[:12]
+    task = {
+        "task_id": tid,
+        "command": command,
+        "customer": customer or "anonymous",
+        "status": "queued",
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "done_at": None,
+    }
+    with LOCK:
+        TASKS[tid] = task
+        QUEUE.append(tid)
+    persist_tasks()
+    return task
+
+def write_result(tid, status, result, error):
+    rec = {
+        "task_id": tid,
+        "status": status,
+        "result": result,
+        "error": error,
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    with LOCK:
+        RESULTS[tid] = rec
+        if tid in TASKS:
+            TASKS[tid]["status"] = status
+            TASKS[tid]["finished_at"] = rec["finished_at"]
+            TASKS[tid]["done_at"] = rec["finished_at"]
+    _append(RESULTS_FILE, rec)
+    persist_tasks()
+
+# ------------------------------------------------------------- worker
+
+def worker_loop(cfg):
+    global WORKER_RUNNING
+    WORKER_RUNNING = True
+    while True:
+        # 热生效：每个任务实时重读 config.json（POST /v1/config 改动无需重启）
+        cfg = load_config()
+        with LOCK:
+            tid = QUEUE.pop(0) if QUEUE else None
+        if tid is None:
+            time.sleep(0.4)
+            continue
+        with LOCK:
+            if tid in TASKS:
+                TASKS[tid]["status"] = "running"
+            persist_tasks()
+        run_task(cfg, tid)
+
+def run_task(cfg, tid):
+    with LOCK:
+        task = TASKS.get(tid)
+    command = task["command"] if task else ""
+    try:
+        # AI 解析（api_key 为空时兜底直执行 screenshot）
+        try:
+            plan = brain.parse(command, cfg)
+            source = "ai"
+        except brain.BrainError:
+            if (cfg.get("api_key") or "").strip():
+                raise
+            plan = brain_fallback(command)
+            source = "fallback"
+        steps = []
+        for op in plan["ops"]:
+            try:
+                r = adbops.execute_op(cfg, op, tid)
+            except adbops.CircuitBreak as e:
+                write_result(tid, "failed", steps, "circuit break: %s" % e)
+                return
+            except adbops.RefuseOp as e:
+                write_result(tid, "failed", steps, "refused: %s" % e)
+                return
+            except adbops.AdbError as e:
+                write_result(tid, "failed", steps, "adb error: %s" % e)
+                return
+            steps.append({"op": op.get("type"), "result": r})
+        write_result(tid, "done", steps, None)
+    except Exception as e:
+        write_result(tid, "failed", None, "internal error: %s" % e)
+
+def brain_fallback(command):
+    """api_key 为空时的兜底：只识别最简单的截图意图，不依赖 AI。"""
+    c = (command or "").lower()
+    if any(k in c for k in ("截图", "截屏", "屏幕", "screenshot", "截一张")):
+        return {"ops": [{"type": "screenshot"}]}
+    if any(k in c for k in ("前台", "foreground", "当前应用")):
+        return {"ops": [{"type": "get_foreground"}]}
+    if any(k in c for k in ("体检", "健康", "checkup")):
+        return {"ops": [{"type": "checkup"}]}
+    return {"ops": [{"type": "checkup"}, {"type": "get_foreground"}]}
+
+# ------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print("[http] %s - %s" % (self.address_string(), fmt % args), flush=True)
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n > 0 else b""
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
+
+    def _send_html(self, code, body):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        query = parse_qs(urlparse(self.path).query)
+        if path in ("/", "/dashboard"):
+            try:
+                with open(os.path.join(BASE_DIR, "dashboard.html"), "r",
+                          encoding="utf-8") as f:
+                    self._send_html(200, f.read())
+            except FileNotFoundError:
+                self._send(404, {"error": "dashboard.html not found"})
+            return
+        if path == "/v1/config":
+            cfg = load_config()
+            cfg["api_key"] = mask_api_key(cfg.get("api_key", ""))
+            self._send(200, cfg)
+            return
+        if path == "/v1/logs":
+            n = query.get("lines", ["200"])[0]
+            self._send(200, {"lines": tail_log_lines(n)})
+            return
+        if path == "/v1/health":
+            cfg = self.server.cfg
+            try:
+                phone = adbops.checkup(cfg)
+            except Exception as e:
+                phone = {"ok": False, "fails": ["checkup exception: %s" % e]}
+            self._send(200, {
+                "service": "ok",
+                "phone_checkup": phone,
+                "queue_len": len(QUEUE),
+                "tasks_total": len(TASKS),
+                "adb_path": cfg["adb_path"],
+                "serial": cfg["serial"],
+            })
+            return
+        if path == "/v1/tasks":
+            with LOCK:
+                tasks = []
+                for t in TASKS.values():
+                    row = dict(t)
+                    res = dict(RESULTS.get(t["task_id"]) or {})
+                    row["result"] = res.get("result")
+                    row["error"] = res.get("error")
+                    row["done_at"] = t.get("done_at") or res.get("finished_at")
+                    tasks.append(row)
+            self._send(200, {"tasks": tasks})
+            return
+        if path.startswith("/v1/tasks/"):
+            tid = path[len("/v1/tasks/"):].strip("/")
+            with LOCK:
+                task = dict(TASKS.get(tid) or {})
+                res = dict(RESULTS.get(tid) or {})
+            if not task:
+                self._send(404, {"error": "task not found", "task_id": tid})
+                return
+            self._send(200, {
+                "task_id": tid,
+                "status": task.get("status"),
+                "command": task.get("command"),
+                "customer": task.get("customer"),
+                "result": res.get("result"),
+                "error": res.get("error"),
+            })
+            return
+        self._send(404, {"error": "not found", "path": path})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/v1/config":
+            try:
+                body = self._body()
+            except Exception as e:
+                self._send(400, {"error": "bad json: %s" % e})
+                return
+            if not isinstance(body, dict):
+                self._send(400, {"error": "body must be a JSON object"})
+                return
+            cfg = load_config()
+            for k in ("api_key", "base_url", "model"):
+                if k in body:
+                    v = body[k]
+                    cfg[k] = v.strip() if isinstance(v, str) else v
+            try:
+                save_config(cfg)
+            except Exception as e:
+                self._send(500, {"error": "save config failed: %s" % e})
+                return
+            cfg["api_key"] = mask_api_key(cfg.get("api_key", ""))
+            self._send(200, cfg)
+            return
+        if path != "/v1/tasks":
+            self._send(404, {"error": "not found", "path": path})
+            return
+        try:
+            body = self._body()
+        except Exception as e:
+            self._send(400, {"error": "bad json: %s" % e})
+            return
+        command = (body.get("command") or "").strip()
+        if not command:
+            self._send(400, {"error": "field 'command' is required"})
+            return
+        customer = (body.get("customer") or "anonymous").strip() or "anonymous"
+        task = new_task(command, customer)
+        self._send(200, {"task_id": task["task_id"], "status": task["status"]})
+
+def main():
+    cfg = load_config()
+    port = int(cfg.get("port", 8765))
+    _load_jsonl(TASKS_FILE, TASKS)
+    _load_jsonl(RESULTS_FILE, RESULTS)
+    # 重启恢复：未跑完的 queued 任务重新入队
+    with LOCK:
+        for tid, t in TASKS.items():
+            if t.get("status") == "queued":
+                QUEUE.append(tid)
+        for tid in list(QUEUE):
+            if TASKS.get(tid, {}).get("status") != "queued":
+                QUEUE.remove(tid)
+    w = threading.Thread(target=worker_loop, args=(cfg,), daemon=True)
+    w.start()
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.cfg = cfg
+    print("[chief] phone-chief-service listening on http://127.0.0.1:%d" % port, flush=True)
+    print("[chief] adb=%s serial=%s" % (cfg["adb_path"], cfg["serial"]), flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("[chief] shutting down", flush=True)
+
+if __name__ == "__main__":
+    main()

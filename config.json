@@ -1,0 +1,11 @@
+{
+  "api_key": "",
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini",
+  "adb_path": "D:/03_Test03_wb/envs/toolchain/android-sdk/platform-tools/adb.exe",
+  "serial": "AREMUT5421001023",
+  "port": 8765,
+  "screenshot_dir": "D:/03_Test03_db/android_scrcpy/103/screenshots",
+  "attendpeer_package": "cn.workbuddy.attendpeer",
+  "min_alarm_count": 8
+}

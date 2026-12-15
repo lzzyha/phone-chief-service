@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>103 手机主理人 · Web 管理页</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --border: #e2e8f0;
+    --text: #1e293b; --muted: #64748b;
+    --blue: #2563eb; --green: #16a34a; --red: #dc2626; --gray: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+         background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+  /* 顶栏 */
+  .topbar { display: flex; align-items: center; gap: 12px; background: var(--card);
+            border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; }
+  .topbar h1 { font-size: 18px; margin: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--gray); flex: none; }
+  .dot.ok { background: var(--green); box-shadow: 0 0 6px rgba(22,163,74,.5); }
+  .dot.down { background: var(--red); box-shadow: 0 0 6px rgba(220,38,38,.5); }
+  .healthinfo { color: var(--muted); font-size: 13px; }
+  /* 区块卡片 */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+          padding: 16px 18px; margin-top: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  /* 配置区 */
+  .cfggrid { display: grid; grid-template-columns: 2fr 2fr 1.4fr; gap: 12px; }
+  .cfggrid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .cfggrid input { width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+                   border-radius: 6px; font-size: 13px; }
+  .keyrow { position: relative; }
+  .keyrow .toggle { position: absolute; right: 8px; top: 8px; cursor: pointer;
+                    color: var(--blue); font-size: 12px; user-select: none; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  button { background: var(--blue); color: #fff; border: 0; border-radius: 6px;
+           padding: 8px 16px; font-size: 13px; cursor: pointer; }
+  button:hover { filter: brightness(1.08); }
+  button.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  /* 任务表格 */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
+           vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tr.running td { background: #eff6ff; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px;
+           font-size: 12px; color: #fff; }
+  .badge.queued { background: var(--gray); }
+  .badge.running { background: var(--blue); }
+  .badge.done { background: var(--green); }
+  .badge.failed { background: var(--red); }
+  .mono { font-family: Consolas, monospace; font-size: 12px; }
+  /* 日志终端 */
+  .term { background: #0f172a; color: #cbd5e1; border-radius: 8px; padding: 12px;
+          font-family: Consolas, monospace; font-size: 12px; height: 300px;
+          overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  .term .lv-INFO { color: #7dd3fc; } .term .lv-WARN { color: #fde047; }
+  .term .lv-ERROR { color: #fca5a5; } .term .lv-DEBUG { color: #94a3b8; }
+  .term .ts { color: #64748b; }
+  .termControls { display: flex; justify-content: space-between; align-items: center;
+                 margin-bottom: 8px; }
+  /* 快捷下单 */
+  .orderrow { display: grid; grid-template-columns: 1fr 160px auto; gap: 12px; }
+  textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+             border-radius: 6px; font-size: 13px; resize: vertical; min-height: 42px; }
+  /* toast */
+  #toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+           background: #0f172a; color: #fff; padding: 10px 20px; border-radius: 8px;
+           font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 9; }
+  #toast.show { opacity: 1; }
+  #toast.ok { background: var(--green); } #toast.err { background: var(--red); }
+  .empty { color: var(--muted); font-size: 13px; padding: 10px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 1. 顶栏 -->
+  <div class="topbar">
+    <span id="healthDot" class="dot"></span>
+    <h1>103 手机主理人</h1>
+    <span id="healthInfo" class="healthinfo">检测中…</span>
+  </div>
+
+  <!-- 2. 配置区 -->
+  <div class="card">
+    <h2>服务配置</h2>
+    <div class="cfggrid">
+      <div>
+        <label>API Key</label>
+        <div class="keyrow">
+          <input id="cfgKey" type="password" placeholder="sk-...">
+          <span class="toggle" id="keyToggle">显示</span>
+        </div>
+      </div>
+      <div>
+        <label>Base URL</label>
+        <input id="cfgBase" type="text" placeholder="https://api.openai.com/v1">
+      </div>
+      <div>
+        <label>Model</label>
+        <input id="cfgModel" type="text" placeholder="gpt-4o-mini">
+      </div>
+    </div>
+    <div style="margin-top:12px">
+      <button id="saveCfg">保存配置</button>
+      <span id="keyMask" class="hint"></span>
+    </div>
+  </div>
+
+  <!-- 3. 实时任务区 -->
+  <div class="card" id="tasksCard">
+    <h2>实时任务</h2>
+    <table>
+      <thead>
+        <tr><th>task_id</th><th>下单方</th><th>任务内容</th><th>状态</th>
+            <th>当前步骤</th><th>结果摘要</th></tr>
+      </thead>
+      <tbody id="taskRows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+
+  <!-- 4. 日志区 -->
+  <div class="card">
+    <div class="termControls">
+      <h2 style="margin:0">服务日志</h2>
+      <span class="hint" id="logMeta"></span>
+    </div>
+    <div class="term" id="term"></div>
+  </div>
+
+  <!-- 5. 快捷下单 -->
+  <div class="card">
+    <h2>快捷下单</h2>
+    <div class="orderrow">
+      <textarea id="cmdInput" placeholder="自然语言命令，如：截一张当前屏幕的图"></textarea>
+      <input id="customerInput" type="text" placeholder="下单方" value="dashboard">
+      <button id="orderBtn">下单</button>
+    </div>
+  </div>
+
+</div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+var $ = function (id) { return document.getElementById(id); };
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function toast(msg, ok) {
+  var t = $("toast");
+  t.textContent = msg;
+  t.className = "show " + (ok ? "ok" : "err");
+  clearTimeout(t._h);
+  t._h = setTimeout(function () { t.className = ""; }, 2200);
+}
+
+/* ---------- 顶栏健康 ---------- */
+function refreshHealth() {
+  fetch("/v1/health").then(function (r) { return r.json(); }).then(function (d) {
+    var phone = d.phone_checkup || {};
+    var ok = d.service === "ok" && phone.ok !== false;
+    var dot = $("healthDot");
+    dot.className = "dot " + (ok ? "ok" : "down");
+    var ver = (phone.items || {}).attendpeer_version || {};
+    var alarms = (phone.items || {}).alarms || {};
+    $("healthInfo").textContent =
+      (ok ? "服务正常" : "服务异常") +
+      " · 连接: " + ((phone.items || {}).connection || {}).value +
+      " · AttendPeer: " + (ver.value || "?") +
+      " · 闹钟: " + (alarms.value || "?") +
+      " · 队列: " + (d.queue_len || 0);
+  }).catch(function () {
+    $("healthDot").className = "dot down";
+    $("healthInfo").textContent = "服务不可达";
+  });
+}
+
+/* ---------- 配置区 ---------- */
+function loadConfig() {
+  fetch("/v1/config").then(function (r) { return r.json(); }).then(function (d) {
+    $("cfgKey").value = "";
+    $("cfgBase").value = d.base_url || "";
+    $("cfgModel").value = d.model || "";
+    $("keyMask").textContent = "当前 Key（打码）: " + (d.api_key || "未配置");
+  }).catch(function () { toast("读取配置失败", false); });
+}
+$("keyToggle").addEventListener("click", function () {
+  var i = $("cfgKey");
+  i.type = i.type === "password" ? "text" : "password";
+  this.textContent = i.type === "password" ? "显示" : "隐藏";
+});
+$("saveCfg").addEventListener("click", function () {
+  var body = {
+    api_key: $("cfgKey").value.trim(),
+    base_url: $("cfgBase").value.trim(),
+    model: $("cfgModel").value.trim()
+  };
+  fetch("/v1/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }).then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+    .then(function (pair) {
+      if (pair[0]) { toast("配置已保存（热生效）", true); loadConfig(); }
+      else { toast("保存失败: " + (pair[1].error || "未知错误"), false); }
+    })
+    .catch(function () { toast("保存请求失败", false); });
+});
+
+/* ---------- 任务区 ---------- */
+function summarizeResult(result, limit) {
+  var s;
+  if (result == null) return "";
+  if (typeof result === "string") s = result;
+  else if (Array.isArray(result)) {
+    s = result.length
+      ? (typeof result[result.length - 1] === "object"
+          ? JSON.stringify(result[result.length - 1]) : String(result[result.length - 1]))
+      : "";
+  } else { s = JSON.stringify(result); }
+  s = String(s).replace(/\s+/g, " ");
+  return s.length > limit ? s.slice(0, limit) + "…" : s;
+}
+function currentStep(task) {
+  if (task.status !== "running") return "";
+  var r = task.result;
+  if (Array.isArray(r) && r.length) {
+    var last = r[r.length - 1];
+    return last && last.op ? "执行: " + esc(last.op) : "执行中";
+  }
+  return "执行中";
+}
+function renderTasks(tasks) {
+  var tb = $("taskRows");
+  if (!tasks.length) {
+    tb.innerHTML = '<tr><td colspan="6" class="empty">暂无任务</td></tr>';
+    return;
+  }
+  var html = "";
+  tasks.forEach(function (t) {
+    var cls = "badge " + (t.status || "queued");
+    var step = currentStep(t);
+    var summary = summarizeResult(t.result, 80);
+    html += "<tr" + (t.status === "running" ? ' class="running"' : "") + ">" +
+      '<td class="mono">' + esc(t.task_id) + "</td>" +
+      "<td>" + esc(t.customer) + "</td>" +
+      "<td>" + esc(t.command) + "</td>" +
+      '<td><span class="' + cls + '">' + esc(t.status) + "</span></td>" +
+      "<td>" + (step || "—") + "</td>" +
+      '<td title="' + esc(summarizeResult(t.result, 400)) + '">' +
+      (summary ? esc(summary) : '<span style="color:#94a3b8">—</span>') + "</td></tr>";
+  });
+  tb.innerHTML = html;
+}
+function refreshTasks() {
+  fetch("/v1/tasks").then(function (r) { return r.json(); })
+    .then(function (d) { renderTasks(d.tasks || []); })
+    .catch(function () {});
+}
+
+/* ---------- 日志区 ---------- */
+var term = $("term");
+var autoScroll = true;
+term.addEventListener("scroll", function () {
+  autoScroll = term.scrollTop + term.clientHeight >= term.scrollHeight - 4;
+});
+function refreshLogs() {
+  fetch("/v1/logs?lines=500").then(function (r) { return r.json(); })
+    .then(function (d) {
+      var lines = d.lines || [];
+      $("logMeta").textContent = "共 " + lines.length + " 行 · 5 秒自动刷新" +
+        (autoScroll ? "" : "（已暂停自动滚动）");
+      var html = "";
+      lines.forEach(function (l) {
+        var m = l.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\s+(\S+))?\s*(.*)$/);
+        if (m) {
+          html += '<span class="ts">' + esc(m[1]) + "</span> " +
+                  '<span class="lv-' + esc((m[2] || "INFO").toUpperCase()) + '">' +
+                  esc(m[2] || "INFO") + "</span> " + esc(m[3]);
+        } else {
+          html += esc(l);
+        }
+        html += "\n";
+      });
+      term.innerHTML = html;
+      if (autoScroll) term.scrollTop = term.scrollHeight;
+    })
+    .catch(function () {});
+}
+
+/* ---------- 快捷下单 ---------- */
+$("orderBtn").addEventListener("click", function () {
+  var cmd = $("cmdInput").value.trim();
+  var customer = $("customerInput").value.trim() || "anonymous";
+  if (!cmd) { toast("请输入任务内容", false); return; }
+  fetch("/v1/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ command: cmd, customer: customer })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.task_id) {
+        toast("已下单: " + d.task_id, true);
+        $("cmdInput").value = "";
+        refreshTasks();
+        $("tasksCard").scrollIntoView({ behavior: "smooth" });
+      } else {
+        toast("下单失败: " + (d.error || "未知错误"), false);
+      }
+    })
+    .catch(function () { toast("下单请求失败", false); });
+});
+
+/* ---------- 轮询 ---------- */
+var timers = [];
+timers.push(setInterval(refreshHealth, 5000));
+timers.push(setInterval(refreshTasks, 3000));
+timers.push(setInterval(refreshLogs, 5000));
+window.addEventListener("beforeunload", function () {
+  timers.forEach(clearInterval);
+});
+
+refreshHealth(); loadConfig(); refreshTasks(); refreshLogs();
+</script>
+</body>
+</html>
