@@ -14,6 +14,34 @@
   body { margin: 0; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
          background: var(--bg); color: var(--text); }
   .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+  /* 左右布局：左手机屏幕，右内容 */
+  .layout { display: grid; grid-template-columns: 300px 1fr;
+            gap: 14px; align-items: start; }
+  .layout > div { min-width: 0; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+  /* 手机模拟器 */
+  .phone-card { background: var(--card); border: 1px solid var(--border);
+                 border-radius: 14px; padding: 16px; position: sticky; top: 16px; }
+  .phone-title { font-size: 14px; font-weight: 600; margin: 0 0 12px;
+                 display: flex; align-items: center; gap: 8px; }
+  .phone-frame { background: #0f172a; border-radius: 26px; padding: 10px;
+                 box-shadow: 0 8px 24px rgba(15,23,42,.25); }
+  .phone-screen { background: #000; border-radius: 18px; overflow: hidden;
+                  aspect-ratio: 9/19.5; position: relative; }
+  .phone-screen img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .phone-screen .noscr { position: absolute; inset: 0; display: flex;
+                  align-items: center; justify-content: center;
+                  color: #64748b; font-size: 12px; text-align: center; padding: 12px; }
+  .phone-buttons { display: grid; grid-template-columns: repeat(4, 1fr);
+                   gap: 8px; margin-top: 14px; }
+  .pbtn { background: #1e293b; color: #e2e8f0; border: 0; border-radius: 8px;
+          padding: 9px 0; font-size: 12px; cursor: pointer; display: flex;
+          flex-direction: column; align-items: center; gap: 3px; }
+  .pbtn:hover { background: #334155; }
+  .pbtn .ico { font-size: 15px; }
+  .pbtn:active { transform: scale(.96); }
+  .phone-meta { font-size: 11px; color: var(--muted); margin-top: 10px;
+                font-family: Consolas, monospace; }
   /* 顶栏 */
   .chief-avatar { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; border: 2px solid var(--border); flex-shrink: 0; }
   .topbar { display: flex; align-items: center; gap: 12px; background: var(--card);
@@ -191,38 +219,57 @@
     </div>
   </div>
 
-  <!-- 3. 实时任务区（按下单方聚合） -->
-  <div class="card" id="tasksCard">
-    <h2>实时任务</h2>
-    <table>
-      <thead>
-        <tr><th>下单方</th><th>请求次数</th><th>任务状态</th><th>操作</th></tr>
-      </thead>
-      <tbody id="taskRows"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
-    </table>
-  </div>
-
-  <!-- 4. 日志区 -->
-  <div class="card">
-    <div class="termControls">
-      <h2 style="margin:0">服务日志</h2>
-      <span class="hint" id="logMeta"></span>
+  <!-- 3. 左右布局：左手机屏幕，右内容 -->
+  <div class="layout" style="margin-top:14px">
+    <div>
+      <div class="phone-card">
+        <div class="phone-title">📱 103 手机屏幕</div>
+        <div class="phone-frame">
+          <div class="phone-screen" id="phoneScreen">
+            <div class="noscr">等待截图…<br>点下方「电源」或快捷下单截屏</div>
+          </div>
+        </div>
+        <div class="phone-buttons">
+          <button class="pbtn" id="btnPower"><span class="ico">⏻</span>电源</button>
+          <button class="pbtn" id="btnBack"><span class="ico">←</span>返回</button>
+          <button class="pbtn" id="btnHome"><span class="ico">⌂</span>主页</button>
+          <button class="pbtn" id="btnMenu"><span class="ico">☰</span>菜单</button>
+        </div>
+        <div class="phone-meta" id="phoneMeta">serial: AREMUT5421001023</div>
+      </div>
     </div>
-    <div class="term" id="term"></div>
-  </div>
+    <div>
+      <div class="card" id="tasksCard">
+        <h2>实时任务</h2>
+        <table>
+          <thead>
+            <tr><th>下单方</th><th>请求次数</th><th>任务状态</th><th>操作</th></tr>
+          </thead>
+          <tbody id="taskRows"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
 
-  <!-- 5. 快捷下单 -->
-  <div class="card">
-    <h2>快捷下单</h2>
-    <div class="orderrow">
-      <textarea id="cmdInput" placeholder="自然语言命令，如：截一张当前屏幕的图"></textarea>
-      <input id="customerInput" type="text" placeholder="下单方" value="dashboard">
-      <button id="orderBtn">下单</button>
+      <!-- 快捷下单 -->
+      <div class="card">
+        <h2>快捷下单</h2>
+        <div class="orderrow">
+          <textarea id="cmdInput" placeholder="自然语言命令，如：截一张当前屏幕的图"></textarea>
+          <input id="customerInput" type="text" placeholder="下单方" value="dashboard">
+          <button id="orderBtn">下单</button>
+        </div>
+        <div id="orderFeedback" class="hint" style="margin-top:10px;min-height:18px"></div>
+      </div>
+
+      <!-- 服务日志 -->
+      <div class="card">
+        <div class="termControls">
+          <h2 style="margin:0">服务日志</h2>
+          <span class="hint" id="logMeta"></span>
+        </div>
+        <div class="term" id="term"></div>
+      </div>
     </div>
-    <div id="orderFeedback" class="hint" style="margin-top:10px;min-height:18px"></div>
   </div>
-
-</div>
 <div id="toast"></div>
 
 <script>
@@ -666,6 +713,38 @@ $("orderBtn").addEventListener("click", submitOrder);
 $("cmdInput").addEventListener("keydown", function (e) {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitOrder(); }
 });
+
+/* ---------- 手机屏幕（最新截图轮询） ---------- */
+var phoneURL = null;
+function refreshPhone() {
+  fetch("/v1/screenshot/latest").then(function (r) {
+    if (!r.ok) return;
+    return r.blob().then(function (b) {
+      var url = URL.createObjectURL(b);
+      var scr = $("phoneScreen");
+      scr.innerHTML = '<img alt="phone screen">';
+      scr.querySelector("img").src = url;
+      if (phoneURL) URL.revokeObjectURL(phoneURL);
+      phoneURL = url;
+    });
+  }).catch(function () {});
+}
+
+/* ---------- 手机按键 ---------- */
+$("btnPower").addEventListener("click", function () {
+  fetch("/v1/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ command: "截一张当前屏幕的图", customer: "phone-ui" })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.task_id) toast("已唤醒并截图: " + d.task_id, true);
+    })
+    .catch(function () { toast("请求失败", false); });
+});
+$("btnBack").addEventListener("click", function () { toast("返回键（模拟展示）", true); });
+$("btnHome").addEventListener("click", function () { toast("主页键（模拟展示）", true); });
+$("btnMenu").addEventListener("click", function () { toast("菜单键（模拟展示）", true); });
 
 /* ---------- 轮询 ---------- */
 var timers = [];

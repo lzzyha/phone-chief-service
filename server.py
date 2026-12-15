@@ -419,15 +419,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/v1/screenshot/"):
             import re as _re
-            tid = path[len("/v1/screenshot/"):].strip("/")
-            if not _re.fullmatch(r"[a-f0-9]{12}", tid or ""):
-                self._send(400, {"error": "bad task_id"})
-                return
+            name = path[len("/v1/screenshot/"):].strip("/")
             cfg = self.server.cfg
-            png = os.path.join(cfg.get("screenshot_dir", ""), tid + ".png")
-            if not os.path.isfile(png):
-                self._send(404, {"error": "screenshot not found", "task_id": tid})
-                return
+            if name == "latest":
+                d = cfg.get("screenshot_dir", "")
+                png = None
+                if os.path.isdir(d):
+                    cands = [os.path.join(d, f) for f in os.listdir(d)
+                             if f.endswith(".png")]
+                    if cands:
+                        png = max(cands, key=os.path.getmtime)
+                if not png or not os.path.isfile(png):
+                    self._send(404, {"error": "no screenshot yet"})
+                    return
+            else:
+                if not _re.fullmatch(r"[a-f0-9]{12}", name or ""):
+                    self._send(400, {"error": "bad task_id"})
+                    return
+                png = os.path.join(cfg.get("screenshot_dir", ""), name + ".png")
+                if not os.path.isfile(png):
+                    self._send(404, {"error": "screenshot not found", "task_id": name})
+                    return
             with open(png, "rb") as f:
                 data = f.read()
             self.send_response(200)
